@@ -55,3 +55,9 @@ yarn-error.log
 
 # Expo
 .expo/*
+
+# Build output
+build/
+
+# Expo
+.expo/

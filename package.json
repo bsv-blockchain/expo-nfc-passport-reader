@@ -26,9 +26,9 @@
   "author": "BSV Association <siggi.oskarsson@bsvassociation.org> (https://github.com/bsv-blockchain)",
   "license": "MIT",
   "homepage": "https://github.com/bsv-blockchain/expo-nfc-passport-reader#readme",
-  "dependencies": {},
   "devDependencies": {
     "@babel/core": "^7.26.0",
+    "@babel/preset-env": "^7.29.7",
     "@types/jest": "^29.2.1",
     "@types/react": "~19.1.1",
     "babel-preset-expo": "~55.0.8",
@@ -42,10 +42,28 @@
     "typescript": "^5.9.2"
   },
   "jest": {
-    "preset": "jest-expo",
+    "testEnvironment": "node",
     "roots": [
       "<rootDir>/src"
-    ]
+    ],
+    "transform": {
+      "^.+\\.[jt]sx?$": [
+        "babel-jest",
+        {
+          "presets": [
+            [
+              "@babel/preset-env",
+              {
+                "targets": {
+                  "node": "current"
+                }
+              }
+            ],
+            "@babel/preset-typescript"
+          ]
+        }
+      ]
+    }
   },
   "peerDependencies": {
     "expo": "*",

@@ -1,0 +1,213 @@
+import { Platform } from 'react-native';
+
+import nativeModuleDefault from '../NfcPassportReaderModule';
+import {
+  addNfcStateChangedListener,
+  addTagDiscoveredListener,
+  isNfcEnabled,
+  isNfcSupported,
+  NfcPassportReaderError,
+  NfcPassportReaderErrorCode,
+  openNfcSettings,
+  readPassport,
+  stopReading,
+} from '../index';
+
+// These factories are hoisted above the imports above, so they must be
+// self-contained — they cannot close over module-scope constants.
+jest.mock('../NfcPassportReaderModule', () => ({
+  __esModule: true,
+  default: {
+    readPassport: jest.fn(),
+    stopReading: jest.fn(),
+    isNfcSupported: jest.fn(),
+    isNfcEnabled: jest.fn(),
+    openNfcSettings: jest.fn(),
+    addListener: jest.fn(() => ({ remove: jest.fn() })),
+  },
+}));
+jest.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+
+const mockNative = nativeModuleDefault as unknown as Record<string, jest.Mock>;
+const mockPlatform = Platform as { OS: 'android' | 'ios' };
+
+const validOptions = {
+  bacKey: { documentNo: 'L898902C3', birthDate: '1974-08-12', expiryDate: '2012-04-15' },
+};
+
+// Native returns raw yyMMdd; the JS layer expands the century.
+const nativeResult = {
+  birthDate: '740812',
+  documentNo: 'L898902C3',
+  expiryDate: '120415',
+  firstName: 'ANNA MARIA',
+  lastName: 'ERIKSSON',
+  gender: 'F',
+  nationality: 'UTO',
+  mrz: 'L898902C36UTO7408122F1204159ZE184226B<<<<<10',
+  verification: {
+    passportCorrectlySigned: true,
+    documentSigningCertificateVerified: true,
+    passportDataNotTampered: true,
+    errors: [],
+  },
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockPlatform.OS = 'android';
+  mockNative.readPassport.mockResolvedValue(nativeResult);
+  mockNative.isNfcSupported.mockResolvedValue(true);
+  mockNative.isNfcEnabled.mockResolvedValue(true);
+  mockNative.openNfcSettings.mockResolvedValue(true);
+});
+
+describe('readPassport', () => {
+  it('derives the BAC key in JS and hands normalised values to native', async () => {
+    await readPassport(validOptions);
+
+    expect(mockNative.readPassport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentNo: 'L898902C3',
+        birthDate: '740812',
+        expiryDate: '120415',
+        mrzKey: 'L898902C3674081221204159',
+      })
+    );
+  });
+
+  it('defaults includeImages to false and timeoutMs to 60s', async () => {
+    await readPassport(validOptions);
+
+    expect(mockNative.readPassport).toHaveBeenCalledWith(
+      expect.objectContaining({ includeImages: false, timeoutMs: 60000 })
+    );
+  });
+
+  it('passes through includeImages, timeoutMs and masterListPath', async () => {
+    await readPassport({
+      ...validOptions,
+      includeImages: true,
+      timeoutMs: 15000,
+      masterListPath: '/tmp/csca.pem',
+    });
+
+    expect(mockNative.readPassport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        includeImages: true,
+        timeoutMs: 15000,
+        masterListPath: '/tmp/csca.pem',
+      })
+    );
+  });
+
+  it('expands the chip two-digit years into ISO dates', async () => {
+    await expect(readPassport(validOptions)).resolves.toMatchObject({
+      birthDate: '1974-08-12',
+      expiryDate: '2012-04-15',
+    });
+  });
+
+  it('passes every other native field through untouched', async () => {
+    const { birthDate, expiryDate, ...rest } = nativeResult;
+    await expect(readPassport(validOptions)).resolves.toMatchObject(rest);
+  });
+
+  it('reports an uninterpretable chip date as READ_FAILED', async () => {
+    mockNative.readPassport.mockResolvedValue({ ...nativeResult, birthDate: '?' });
+
+    await expect(readPassport(validOptions)).rejects.toMatchObject({
+      code: NfcPassportReaderErrorCode.READ_FAILED,
+    });
+  });
+
+  it('rejects an invalid bacKey as INVALID_BAC_KEY without touching native', async () => {
+    const failure = readPassport({
+      bacKey: { documentNo: 'L898902C3', birthDate: '2015-02-30', expiryDate: '2012-04-15' },
+    });
+
+    await expect(failure).rejects.toBeInstanceOf(NfcPassportReaderError);
+    await expect(failure).rejects.toMatchObject({
+      code: NfcPassportReaderErrorCode.INVALID_BAC_KEY,
+    });
+    expect(mockNative.readPassport).not.toHaveBeenCalled();
+  });
+
+  it('rejects with BUSY while a read is already in flight', async () => {
+    let release: (value: unknown) => void = () => {};
+    mockNative.readPassport.mockReturnValue(new Promise((resolve) => (release = resolve)));
+
+    const first = readPassport(validOptions);
+    await expect(readPassport(validOptions)).rejects.toMatchObject({
+      code: NfcPassportReaderErrorCode.BUSY,
+    });
+
+    release(nativeResult);
+    await first;
+    expect(mockNative.readPassport).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the in-flight guard after a failed read', async () => {
+    mockNative.readPassport.mockRejectedValueOnce(new Error('tag lost'));
+    await expect(readPassport(validOptions)).rejects.toThrow('tag lost');
+
+    mockNative.readPassport.mockResolvedValue(nativeResult);
+    await expect(readPassport(validOptions)).resolves.toMatchObject({
+      documentNo: 'L898902C3',
+    });
+  });
+});
+
+describe('platform behaviour', () => {
+  it('isNfcEnabled delegates to native on Android', async () => {
+    mockNative.isNfcEnabled.mockResolvedValue(false);
+    await expect(isNfcEnabled()).resolves.toBe(false);
+    expect(mockNative.isNfcEnabled).toHaveBeenCalled();
+  });
+
+  it('isNfcEnabled falls back to isNfcSupported on iOS, where NFC cannot be toggled', async () => {
+    mockPlatform.OS = 'ios';
+    await expect(isNfcEnabled()).resolves.toBe(true);
+    expect(mockNative.isNfcEnabled).not.toHaveBeenCalled();
+    expect(mockNative.isNfcSupported).toHaveBeenCalled();
+  });
+
+  it('openNfcSettings resolves false on iOS instead of throwing', async () => {
+    mockPlatform.OS = 'ios';
+    await expect(openNfcSettings()).resolves.toBe(false);
+    expect(mockNative.openNfcSettings).not.toHaveBeenCalled();
+  });
+
+  it('isNfcSupported works on both platforms', async () => {
+    mockPlatform.OS = 'ios';
+    await expect(isNfcSupported()).resolves.toBe(true);
+    mockPlatform.OS = 'android';
+    await expect(isNfcSupported()).resolves.toBe(true);
+  });
+
+  it('stopReading reaches native on both platforms', () => {
+    stopReading();
+    mockPlatform.OS = 'ios';
+    stopReading();
+    expect(mockNative.stopReading).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('event listeners', () => {
+  it('subscribes on Android', () => {
+    addTagDiscoveredListener(() => {});
+    addNfcStateChangedListener(() => {});
+    expect(mockNative.addListener).toHaveBeenCalledWith('onTagDiscovered', expect.any(Function));
+    expect(mockNative.addListener).toHaveBeenCalledWith('onNfcStateChanged', expect.any(Function));
+  });
+
+  it('returns a removable no-op subscription on iOS rather than undefined', () => {
+    mockPlatform.OS = 'ios';
+
+    const subscription = addTagDiscoveredListener(() => {});
+
+    expect(mockNative.addListener).not.toHaveBeenCalled();
+    // Callers should never have to null-check or branch on platform.
+    expect(() => subscription.remove()).not.toThrow();
+  });
+});
