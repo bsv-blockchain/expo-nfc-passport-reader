@@ -116,6 +116,30 @@ export function findMrz(text: string): ParsedMrz | null {
     }
   }
 
+  // Last resort: a lone TD2/TD3 second row.
+  //
+  // Everything the BAC key needs — document number, date of birth, expiry — and
+  // the composite check digit all live on line 2. Line 1 carries only the name
+  // and issuing state, and the chip returns those anyway. Insisting both rows
+  // OCR cleanly roughly doubles the failure rate for no gain, so a verified
+  // line 2 on its own is accepted, with the name fields left empty.
+  for (const candidate of candidates) {
+    const length = candidate.length === 44 ? 44 : candidate.length === 36 ? 36 : 0;
+    if (!length) {
+      continue;
+    }
+    try {
+      // A synthetic, all-filler line 1 of the right width.
+      const parsed = parseMrz(`${'<'.repeat(length)}\n${candidate}`);
+      if (parsed.valid) {
+        return parsed;
+      }
+      fallback ??= parsed;
+    } catch {
+      continue;
+    }
+  }
+
   return fallback;
 }
 

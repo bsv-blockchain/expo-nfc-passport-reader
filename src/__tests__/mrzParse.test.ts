@@ -220,3 +220,33 @@ describe('findMrz — locating an MRZ in OCR output', () => {
     expect(found!.valid).toBe(true);
   });
 });
+
+describe('findMrz — recovering from a partial scan', () => {
+  const td3Line2 = 'L898902C36UTO7408122F1204159ZE184226B<<<<<10';
+  const td2Line2 = 'D231458907UTO7408122F1204159<<<<<<<6';
+
+  it('accepts a lone TD3 line 2, which carries everything the BAC key needs', () => {
+    const found = findMrz(`SOME PRINTED HEADING\n${td3Line2}`);
+
+    expect(found).not.toBeNull();
+    expect(found!.valid).toBe(true);
+    expect(found!.bacKey).toEqual({
+      documentNo: 'L898902C3',
+      birthDate: '1974-08-12',
+      expiryDate: '2012-04-15',
+    });
+    // The name lives on line 1, which was not read. The chip supplies it.
+    expect(found!.surname).toBe('');
+  });
+
+  it('accepts a lone TD2 line 2', () => {
+    const found = findMrz(td2Line2);
+    expect(found!.valid).toBe(true);
+    expect(found!.bacKey.documentNo).toBe('D23145890');
+  });
+
+  it('still prefers a complete two-line read over a lone line 2', () => {
+    const found = findMrz(`${TD3}\n${td3Line2}`);
+    expect(found!.surname).toBe('ERIKSSON');
+  });
+});

@@ -1,8 +1,30 @@
 import TextRecognition from '@react-native-ml-kit/text-recognition';
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import { File } from 'expo-file-system';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { findMrz, type ParsedMrz } from 'expo-nfc-passport-reader';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Button, Pressable, StyleSheet, Text, View } from 'react-native';
+
+/**
+ * Fraction of the frame height, measured from the bottom, that is sent to OCR.
+ *
+ * The MRZ sits in the bottom fifth of a data page, so scanning the whole frame
+ * wastes most of the work and — worse — feeds ML Kit the printed name and labels,
+ * which become distractor candidates. Half the frame is a generous margin for
+ * imperfect alignment while still roughly halving the pixels.
+ */
+const MRZ_BAND_FRACTION = 0.5;
+
+/** Deletes a temp capture, ignoring failures — cleanup must never break a scan. */
+function discard(uri?: string) {
+  if (!uri) return;
+  try {
+    new File(uri).delete();
+  } catch {
+    // Already gone, or outside our sandbox. Not worth surfacing.
+  }
+}
 
 /**
  * Camera + OCR front end for the MRZ.
@@ -36,6 +58,7 @@ export function MrzScanner({
 
   const [ready, setReady] = useState(false);
   const [attempts, setAttempts] = useState(0);
+  const [lastFrameMs, setLastFrameMs] = useState<number | null>(null);
   const [message, setMessage] = useState('Hold the whole data page in view, about 20cm away.');
 
   useEffect(() => {
@@ -45,38 +68,67 @@ export function MrzScanner({
     };
   }, []);
 
-  /** One capture → OCR → parse cycle. Returns true when a valid MRZ was found. */
+  /** One capture → crop → OCR → parse cycle. True when a valid MRZ was found. */
   const attempt = useCallback(async (): Promise<boolean> => {
-    const photo = await camera.current?.takePictureAsync({
-      quality: 1,
-      // No skipProcessing: the processed image is markedly sharper, and OCR-B
-      // at page distance needs every bit of that.
-      shutterSound: false,
-    });
-    if (!photo?.uri) {
-      return false;
-    }
+    const started = Date.now();
+    let photoUri: string | undefined;
+    let croppedUri: string | undefined;
 
-    const recognised = await TextRecognition.recognize(photo.uri);
-    const mrz = findMrz(recognised.text);
+    try {
+      const photo = await camera.current?.takePictureAsync({
+        quality: 0.9,
+        // No skipProcessing: the processed image is markedly sharper, and OCR-B
+        // at page distance needs every bit of that.
+        shutterSound: false,
+      });
+      photoUri = photo?.uri;
+      if (!photo?.uri || !photo.width || !photo.height) {
+        return false;
+      }
 
-    if (!active.current) {
-      return false;
-    }
+      // Crop to the band the MRZ lives in before running OCR. This is the single
+      // biggest speed win: less than half the pixels, and none of the printed
+      // page text that would otherwise compete as a candidate.
+      const bandHeight = Math.round(photo.height * MRZ_BAND_FRACTION);
+      const context = ImageManipulator.manipulate(photo.uri);
+      context.crop({
+        originX: 0,
+        originY: photo.height - bandHeight,
+        width: photo.width,
+        height: bandHeight,
+      });
+      const rendered = await context.renderAsync();
+      const cropped = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.9 });
+      croppedUri = cropped.uri;
 
-    if (!mrz) {
-      setMessage('No MRZ rows found yet. Flatten the page and avoid glare.');
-      return false;
-    }
-    if (!mrz.valid) {
-      // Check digits caught a misread. Worth another frame rather than a failed
-      // NFC session.
-      setMessage(`Partially read (${mrz.failedChecks.join(', ')}). Keep holding steady…`);
-      return false;
-    }
+      const recognised = await TextRecognition.recognize(cropped.uri);
+      const mrz = findMrz(recognised.text);
+      const elapsed = Date.now() - started;
 
-    onFound(mrz);
-    return true;
+      if (!active.current) {
+        return false;
+      }
+      setLastFrameMs(elapsed);
+
+      if (!mrz) {
+        setMessage('No MRZ rows found yet. Flatten the page and avoid glare.');
+        return false;
+      }
+      if (!mrz.valid) {
+        // Check digits caught a misread. Worth another frame rather than a failed
+        // NFC session.
+        setMessage(`Partially read (${mrz.failedChecks.join(', ')}). Keep holding steady…`);
+        return false;
+      }
+
+      onFound(mrz);
+      return true;
+    } finally {
+      // Every frame writes files; without this a scan session fills the cache
+      // with full-resolution JPEGs.
+      discard(photoUri);
+      discard(croppedUri);
+    }
   }, [onFound]);
 
   // Capture in a loop until something verifies. Far better than a manual shutter:
@@ -101,8 +153,10 @@ export function MrzScanner({
         if (!cancelled) {
           setAttempts((count) => count + 1);
         }
-        // Give autofocus time to settle between frames.
-        await new Promise((resolve) => setTimeout(resolve, 700));
+        // Short breather so autofocus can settle and the UI can repaint. The
+        // capture itself already takes long enough to act as a delay; a large
+        // sleep on top just made the whole loop feel sluggish.
+        await new Promise((resolve) => setTimeout(resolve, 150));
       }
     })();
 
@@ -170,7 +224,9 @@ export function MrzScanner({
           <View style={styles.messageBox}>
             <Text style={styles.message}>{message}</Text>
             <Text style={styles.hint}>
-              {ready ? `Scanning continuously — ${attempts} frame(s) tried` : 'Starting camera…'}
+              {ready
+                ? `Scanning — ${attempts} frame(s)${lastFrameMs ? `, ${lastFrameMs}ms each` : ''}`
+                : 'Starting camera…'}
             </Text>
           </View>
         </View>
