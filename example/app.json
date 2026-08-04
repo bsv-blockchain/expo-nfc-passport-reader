@@ -18,7 +18,8 @@
         {
           "cameraPermission": "This example uses the camera to scan the machine-readable zone printed on your document."
         }
-      ]
+      ],
+      "react-native-vision-camera"
     ],
     "ios": {
       "supportsTablet": true,

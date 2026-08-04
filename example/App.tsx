@@ -7,11 +7,13 @@ import {
   openNfcSettings,
   readPassport,
   stopReading,
+  type ParsedMrz,
   type PassportResult,
 } from 'expo-nfc-passport-reader';
 import { useCallback, useEffect, useState } from 'react';
 
 import { MrzScanner } from './MrzScanner';
+import { MrzScannerLive } from './MrzScannerLive';
 import {
   ActivityIndicator,
   Button,
@@ -46,7 +48,9 @@ export default function App() {
   const [supported, setSupported] = useState<boolean | null>(null);
   const [enabled, setEnabled] = useState<boolean | null>(null);
 
-  const [scanning, setScanning] = useState(false);
+  // Both scanners are kept so they can be compared on real documents: live
+  // frames sample far more often, still capture gives a sharper single image.
+  const [scanning, setScanning] = useState<'live' | 'still' | null>(null);
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState('Scan the MRZ, or type the values in.');
   const [derived, setDerived] = useState<string | null>(null);
@@ -124,22 +128,23 @@ export default function App() {
   const canRead = documentNo.length > 0 && birthDate.length > 0 && expiryDate.length > 0;
 
   if (scanning) {
-    return (
-      <MrzScanner
-        onCancel={() => setScanning(false)}
-        onFound={(mrz) => {
-          // findMrz already verified every check digit, so these values are
-          // known good before any NFC session starts.
-          setDocumentNo(mrz.bacKey.documentNo);
-          setBirthDate(mrz.bacKey.birthDate);
-          setExpiryDate(mrz.bacKey.expiryDate);
-          setScanning(false);
-          setStatus(
-            `Scanned ${mrz.format}: ${mrz.givenNames} ${mrz.surname}`.trim() +
-              ' — check digits all verified.'
-          );
-        }}
-      />
+    const onFound = (mrz: ParsedMrz) => {
+      // findMrz already verified every check digit, so these values are known
+      // good before any NFC session starts.
+      setDocumentNo(mrz.bacKey.documentNo);
+      setBirthDate(mrz.bacKey.birthDate);
+      setExpiryDate(mrz.bacKey.expiryDate);
+      setScanning(null);
+      const repaired = mrz.repairs.length > 0 ? ` (${mrz.repairs.length} correction(s))` : '';
+      setStatus(
+        `Scanned ${mrz.format}: ${`${mrz.givenNames} ${mrz.surname}`.trim() || 'name not read'}${repaired} — check digits verified.`
+      );
+    };
+
+    return scanning === 'live' ? (
+      <MrzScannerLive onCancel={() => setScanning(null)} onFound={onFound} />
+    ) : (
+      <MrzScanner onCancel={() => setScanning(null)} onFound={onFound} />
     );
   }
 
@@ -159,7 +164,10 @@ export default function App() {
         </Section>
 
         <Section title="MRZ">
-          <Button title="Scan MRZ with camera" onPress={() => setScanning(true)} />
+          <View style={styles.buttonRow}>
+            <Button title="Scan (live)" onPress={() => setScanning('live')} />
+            <Button title="Scan (still)" onPress={() => setScanning('still')} />
+          </View>
           <Field label="Document number" value={documentNo} onChange={setDocumentNo} hint="L898902C3" />
           <Field label="Date of birth" value={birthDate} onChange={setBirthDate} hint="1974-08-12" />
           <Field label="Expiry date" value={expiryDate} onChange={setExpiryDate} hint="2012-04-15" />

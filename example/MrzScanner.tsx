@@ -4,7 +4,16 @@ import { File } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { findMrz, type ParsedMrz } from 'expo-nfc-passport-reader';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Button, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Button,
+  Image,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 /**
  * Fraction of the frame height, measured from the bottom, that is sent to OCR.
@@ -15,6 +24,60 @@ import { ActivityIndicator, Button, Pressable, StyleSheet, Text, View } from 're
  * imperfect alignment while still roughly halving the pixels.
  */
 const MRZ_BAND_FRACTION = 0.4;
+
+/**
+ * Where the on-screen guide places the MRZ, as fractions of the frame.
+ *
+ * The overlay draws a page-shaped frame at {@link GUIDE_WIDTH_FRACTION} of the
+ * width, centred, with the MRZ strip across the bottom fifth of it. Cropping to
+ * those coordinates rather than a blind "bottom 40%" hands OCR only the strip the
+ * user has actually aligned, which both cuts pixels and removes the printed page
+ * text that competes as a candidate.
+ *
+ * Values are generous relative to the drawn guide, since the preview and the
+ * capture do not necessarily share an aspect ratio and users align imperfectly.
+ */
+const GUIDE_WIDTH_FRACTION = 0.94;
+const GUIDE_ASPECT = 1.42;
+/** Fraction of the page guide's height, from its bottom, that holds the MRZ. */
+const GUIDE_MRZ_FRACTION = 0.32;
+
+type Rect = { originX: number; originY: number; width: number; height: number };
+
+/**
+ * Maps the on-screen guide onto the captured image.
+ *
+ * Falls back to a plain bottom-band crop when the geometry does not make sense
+ * for the captured aspect ratio, so a surprising camera cannot break scanning.
+ */
+function mrzCropRect(imageWidth: number, imageHeight: number): Rect {
+  const guideWidth = imageWidth * GUIDE_WIDTH_FRACTION;
+  const guideHeight = guideWidth / GUIDE_ASPECT;
+
+  if (guideHeight >= imageHeight) {
+    // The page guide is taller than the frame; crop the bottom band instead.
+    const height = Math.round(imageHeight * MRZ_BAND_FRACTION);
+    return { originX: 0, originY: imageHeight - height, width: imageWidth, height };
+  }
+
+  // The guide is centred vertically, so its bottom edge sits here.
+  const guideBottom = (imageHeight + guideHeight) / 2;
+  const bandHeight = guideHeight * GUIDE_MRZ_FRACTION;
+  // A little padding above and below, clamped into the frame.
+  const padding = bandHeight * 0.25;
+  const originY = Math.max(0, Math.round(guideBottom - bandHeight - padding));
+  const height = Math.min(
+    Math.round(bandHeight + padding * 2),
+    Math.max(1, imageHeight - originY)
+  );
+
+  return {
+    originX: Math.round((imageWidth - guideWidth) / 2),
+    originY,
+    width: Math.round(guideWidth),
+    height,
+  };
+}
 
 /**
  * Capture width we aim for, in pixels.
@@ -93,6 +156,9 @@ export function MrzScanner({
   const [attempts, setAttempts] = useState(0);
   const [lastFrameMs, setLastFrameMs] = useState<number | null>(null);
   const [captureInfo, setCaptureInfo] = useState<string | null>(null);
+  /** Last cropped frame, shown so it is clear what OCR was given. */
+  const [preview, setPreview] = useState<string | null>(null);
+  const [recognisedText, setRecognisedText] = useState<string>('');
   const [message, setMessage] = useState('Hold the whole data page in view, about 20cm away.');
 
   useEffect(() => {
@@ -122,17 +188,12 @@ export function MrzScanner({
         return false;
       }
 
-      // Crop to the band the MRZ lives in before running OCR. This is the single
-      // biggest speed win: less than half the pixels, and none of the printed
-      // page text that would otherwise compete as a candidate.
-      const bandHeight = Math.round(photo.height * MRZ_BAND_FRACTION);
+      // Crop to exactly the strip the on-screen guide marks out, rather than a
+      // blind bottom band: fewer pixels and none of the printed page text that
+      // would otherwise compete as an MRZ candidate.
+      const rect = mrzCropRect(photo.width, photo.height);
       const context = ImageManipulator.manipulate(photo.uri);
-      context.crop({
-        originX: 0,
-        originY: photo.height - bandHeight,
-        width: photo.width,
-        height: bandHeight,
-      });
+      context.crop(rect);
       const rendered = await context.renderAsync();
       const cropped = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.7 });
       croppedUri = cropped.uri;
@@ -140,6 +201,18 @@ export function MrzScanner({
       const recognised = await TextRecognition.recognize(cropped.uri);
       const mrz = findMrz(recognised.text);
       const elapsed = Date.now() - started;
+
+      if (active.current) {
+        // Keep the crop on screen so it is obvious what OCR actually saw — the
+        // fastest way to tell a framing problem from a recognition problem.
+        setPreview((previous) => {
+          discard(previous ?? undefined);
+          return cropped.uri;
+        });
+        setRecognisedText(recognised.text.trim());
+        // Handed to the preview, so it must not be deleted in the finally block.
+        croppedUri = undefined;
+      }
 
       if (!active.current) {
         return false;
@@ -288,6 +361,20 @@ export function MrzScanner({
       </View>
 
       <View style={styles.controls}>
+        {/*
+          What OCR actually received, plus what it made of it. This is the
+          quickest way to tell a framing problem (wrong strip cropped) from a
+          recognition problem (right strip, wrong characters).
+        */}
+        {preview ? (
+          <View style={styles.debug}>
+            <Image source={{ uri: preview }} style={styles.previewImage} resizeMode="contain" />
+            <Text style={styles.recognised} numberOfLines={4}>
+              {recognisedText || '(nothing recognised)'}
+            </Text>
+          </View>
+        ) : null}
+
         <Text style={styles.tip}>
           Keep the passport flat on a surface in even light. Tilting causes glare across the MRZ,
           which is the usual reason it will not read.
@@ -345,6 +432,19 @@ const styles = StyleSheet.create({
   hint: { color: '#bbb', fontSize: 11, textAlign: 'center' },
   controls: { padding: 20, gap: 12, backgroundColor: '#fff' },
   tip: { fontSize: 12, color: '#555' },
+  debug: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  previewImage: {
+    width: 150,
+    height: 46,
+    backgroundColor: '#eee',
+    borderRadius: 3,
+  },
+  recognised: {
+    flex: 1,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    fontSize: 8,
+    color: '#333',
+  },
   cancel: { paddingVertical: 12, alignItems: 'center' },
   cancelText: { color: '#0a84ff', fontSize: 16 },
 });
