@@ -165,15 +165,11 @@ export function deriveBacCredentials(bacKey: BacKey): BacCredentials {
   if (rawDocumentNo.length === 0) {
     throw new Error('A document number is required to derive the BAC key');
   }
-  if (rawDocumentNo.length > DOCUMENT_NUMBER_LENGTH) {
-    // ICAO spreads over-long document numbers across the optional-data field
-    // with a second check digit. Padding or truncating here would produce a
-    // wrong key, so refuse rather than guess.
-    throw new Error(
-      `Document numbers longer than ${DOCUMENT_NUMBER_LENGTH} characters are not supported yet (received ${rawDocumentNo.length})`
-    );
-  }
-
+  // Numbers longer than the MRZ field are used in full, not truncated: the key
+  // seed is `documentNumber || checkDigit(documentNumber) || …` over whatever
+  // length the number actually is. Verified against jmrtd's Util.computeKeySeed,
+  // which pads to 9 and otherwise leaves the number alone. `parseMrz`
+  // reassembles such numbers from TD1 optional data.
   const documentNo = rawDocumentNo.padEnd(DOCUMENT_NUMBER_LENGTH, '<');
 
   let birthDate: string;

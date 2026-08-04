@@ -12,6 +12,7 @@ import { deriveBacCredentials, fromMrzDate } from './mrz';
 
 export * from './NfcPassportReader.types';
 export { deriveBacCredentials, fromMrzDate, mrzCheckDigit, toMrzDate } from './mrz';
+export { findMrz, parseMrz, type MrzCheckName, type MrzFormat, type ParsedMrz } from './mrzParse';
 
 /** Default read budget. Generous: DG2 over a slow chip is not quick. */
 const DEFAULT_TIMEOUT_MS = 60_000;

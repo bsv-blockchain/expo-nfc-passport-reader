@@ -12,6 +12,12 @@
         {
           "nfcReaderUsageDescription": "This example reads your passport chip to demonstrate on-device verification."
         }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "This example uses the camera to scan the machine-readable zone printed on your document."
+        }
       ]
     ],
     "ios": {

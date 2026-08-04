@@ -1,13 +1,17 @@
 package org.bsvblockchain.nfcpassportreader
 
+import android.util.Base64
 import java.io.ByteArrayInputStream
 import java.security.MessageDigest
 import java.security.Signature
 import java.security.cert.CertPathValidator
 import java.security.cert.CertificateFactory
+import java.security.cert.PKIXCertPathValidatorResult
 import java.security.cert.PKIXParameters
 import java.security.cert.TrustAnchor
 import java.security.cert.X509Certificate
+import java.time.format.DateTimeFormatter
+import java.time.ZoneOffset
 import org.jmrtd.lds.SODFile
 
 /** Outcome of Passive Authentication, mirroring the iOS reader's fields. */
@@ -20,6 +24,36 @@ data class VerificationResult(
   val passportDataNotTampered: Boolean,
   /** Why any of the above are false. */
   val errors: List<String>,
+  /** The signed evidence the verdict came from; null if the SOD was unparseable. */
+  val securityObject: SecurityObject? = null,
+)
+
+/** Certificates, signature container and hashes behind the verdict. */
+data class SecurityObject(
+  /** EF.SOD, base64 DER — the CMS SignedData with certificates and signature. */
+  val sod: String,
+  val hashAlgorithm: String,
+  val dataGroupHashes: List<DataGroupHashEntry>,
+  val documentSignerCertificate: CertificateInfo?,
+  val countrySigningCertificate: CertificateInfo?,
+)
+
+data class CertificateInfo(
+  val subject: String,
+  val issuer: String,
+  val serialNumber: String,
+  val notBefore: String,
+  val notAfter: String,
+  val signatureAlgorithm: String,
+  /** PEM encoded, matching what the iOS side returns. */
+  val pem: String,
+)
+
+data class DataGroupHashEntry(
+  val dataGroup: String,
+  val sodHash: String,
+  val computedHash: String,
+  val match: Boolean,
 )
 
 /**
@@ -61,6 +95,7 @@ object PassiveAuthentication {
       try {
         SODFile(ByteArrayInputStream(sodBytes))
       } catch (e: Exception) {
+        // No securityObject: there is nothing trustworthy to describe.
         return VerificationResult(
           passportCorrectlySigned = false,
           documentSigningCertificateVerified = false,
@@ -71,15 +106,42 @@ object PassiveAuthentication {
 
     val documentSigner = sod.docSigningCertificate
     val signatureVerified = verifySodSignature(sod, documentSigner, errors)
-    val hashesMatch = verifyDataGroupHashes(sod, dataGroups, errors)
-    val chainsToCsca = verifyCertificateChain(documentSigner, trustAnchors, errors)
+    val hashEntries = mutableListOf<DataGroupHashEntry>()
+    val hashesMatch = verifyDataGroupHashes(sod, dataGroups, errors, hashEntries)
+    val csca = verifyCertificateChain(documentSigner, trustAnchors, errors)
 
     return VerificationResult(
-      passportCorrectlySigned = chainsToCsca,
+      passportCorrectlySigned = csca != null,
       documentSigningCertificateVerified = signatureVerified,
       passportDataNotTampered = hashesMatch,
       errors = errors,
+      securityObject =
+        SecurityObject(
+          sod = Base64.encodeToString(sodBytes, Base64.NO_WRAP),
+          hashAlgorithm = runCatching { sod.digestAlgorithm }.getOrDefault("unknown"),
+          dataGroupHashes = hashEntries,
+          documentSignerCertificate = documentSigner?.let(::describe),
+          countrySigningCertificate = csca?.let(::describe),
+        ),
     )
+  }
+
+  /** Renders a certificate into the same shape the iOS side returns. */
+  private fun describe(certificate: X509Certificate): CertificateInfo =
+    CertificateInfo(
+      subject = certificate.subjectX500Principal.name,
+      issuer = certificate.issuerX500Principal.name,
+      serialNumber = certificate.serialNumber.toString(16).uppercase(),
+      notBefore = ISO_INSTANT.format(certificate.notBefore.toInstant()),
+      notAfter = ISO_INSTANT.format(certificate.notAfter.toInstant()),
+      signatureAlgorithm = certificate.sigAlgName ?: "",
+      pem = toPem(certificate),
+    )
+
+  private fun toPem(certificate: X509Certificate): String {
+    val body =
+      Base64.encodeToString(certificate.encoded, Base64.NO_WRAP).chunked(64).joinToString("\n")
+    return "-----BEGIN CERTIFICATE-----\n$body\n-----END CERTIFICATE-----\n"
   }
 
   /** Step 1: the SOD's signed attributes verify under the Document Signer key. */
@@ -148,6 +210,7 @@ object PassiveAuthentication {
     sod: SODFile,
     dataGroups: Map<Int, ByteArray>,
     errors: MutableList<String>,
+    entries: MutableList<DataGroupHashEntry>,
   ): Boolean {
     val expectedHashes =
       try {
@@ -188,7 +251,16 @@ object PassiveAuthentication {
       digest.reset()
       val computed = digest.digest(bytes)
       // Constant-time comparison: hash equality is a security decision.
-      if (!MessageDigest.isEqual(expected, computed)) {
+      val matches = MessageDigest.isEqual(expected, computed)
+      entries.add(
+        DataGroupHashEntry(
+          dataGroup = "DG$number",
+          sodHash = expected.toHex(),
+          computedHash = computed.toHex(),
+          match = matches,
+        )
+      )
+      if (!matches) {
         errors.add("DG$number does not match its hash in the SOD")
         allMatch = false
       }
@@ -197,20 +269,26 @@ object PassiveAuthentication {
     return allMatch
   }
 
-  /** Step 3: the Document Signer certificate chains to a trusted CSCA. */
+  private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+  /**
+   * Step 3: the Document Signer certificate chains to a trusted CSCA.
+   *
+   * @return the CSCA it chained to, or null if the chain could not be built.
+   */
   private fun verifyCertificateChain(
     documentSigner: X509Certificate?,
     trustAnchors: Set<TrustAnchor>,
     errors: MutableList<String>,
-  ): Boolean {
+  ): X509Certificate? {
     if (documentSigner == null) {
-      return false
+      return null
     }
     if (trustAnchors.isEmpty()) {
       errors.add(
         "No CSCA trust anchors are available, so the document's issuer cannot be established"
       )
-      return false
+      return null
     }
 
     return try {
@@ -224,13 +302,18 @@ object PassiveAuthentication {
           isRevocationEnabled = false
         }
 
-      CertPathValidator.getInstance("PKIX").validate(certPath, parameters)
-      true
+      val result =
+        CertPathValidator.getInstance("PKIX").validate(certPath, parameters)
+          as PKIXCertPathValidatorResult
+      result.trustAnchor.trustedCert
     } catch (e: Exception) {
       errors.add("The Document Signer certificate does not chain to a trusted CSCA: ${e.message}")
-      false
+      null
     }
   }
+
+  private val ISO_INSTANT: DateTimeFormatter =
+    DateTimeFormatter.ISO_INSTANT.withZone(ZoneOffset.UTC)
 
   /** jmrtd's non-JCA spelling for RSASSA-PSS. */
   private const val JMRTD_PSS_MNEMONIC = "SSAwithRSA/PSS"

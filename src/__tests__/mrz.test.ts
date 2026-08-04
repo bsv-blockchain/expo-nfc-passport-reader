@@ -138,13 +138,16 @@ describe('deriveBacCredentials', () => {
     );
   });
 
-  it('rejects document numbers longer than 9 characters', () => {
-    // ICAO encodes these across the optional-data field with its own check
-    // digit. Padding/truncating silently would yield a wrong BAC key, so this
-    // is an explicit error rather than a wrong answer.
-    expect(() => deriveBacCredentials({ ...specimen, documentNo: '1234567890' })).toThrow(
-      /longer than 9 characters/i
-    );
+  it('uses over-long document numbers in full rather than truncating', () => {
+    // ICAO carries these across the TD1 optional-data field; the key seed is
+    // computed over the whole number. Matches jmrtd's Util.computeKeySeed, which
+    // pads up to 9 and otherwise leaves the number as-is.
+    const { documentNo, mrzKey } = deriveBacCredentials({
+      ...specimen,
+      documentNo: 'DOCNUM1234567',
+    });
+    expect(documentNo).toBe('DOCNUM1234567');
+    expect(mrzKey.startsWith(`DOCNUM1234567${mrzCheckDigit('DOCNUM1234567')}`)).toBe(true);
   });
 
   it('surfaces which date was wrong', () => {

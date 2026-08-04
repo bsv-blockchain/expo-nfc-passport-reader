@@ -365,13 +365,42 @@ private fun PassportData.toNativeMap(): Map<String, Any?> = buildMap {
   placeOfBirth?.let { put("placeOfBirth", it) }
   identityNo?.let { put("identityNo", it) }
   originalFacePhoto?.let { put("originalFacePhoto", it) }
-  put(
-    "verification",
-    mapOf(
-      "passportCorrectlySigned" to verification.passportCorrectlySigned,
-      "documentSigningCertificateVerified" to verification.documentSigningCertificateVerified,
-      "passportDataNotTampered" to verification.passportDataNotTampered,
-      "errors" to verification.errors,
-    ),
-  )
+  put("verification", verification.toNativeMap())
 }
+
+private fun VerificationResult.toNativeMap(): Map<String, Any?> = buildMap {
+  put("passportCorrectlySigned", passportCorrectlySigned)
+  put("documentSigningCertificateVerified", documentSigningCertificateVerified)
+  put("passportDataNotTampered", passportDataNotTampered)
+  put("errors", errors)
+  securityObject?.let { put("securityObject", it.toNativeMap()) }
+}
+
+private fun SecurityObject.toNativeMap(): Map<String, Any?> = buildMap {
+  put("sod", sod)
+  put("hashAlgorithm", hashAlgorithm)
+  put(
+    "dataGroupHashes",
+    dataGroupHashes.map {
+      mapOf(
+        "dataGroup" to it.dataGroup,
+        "sodHash" to it.sodHash,
+        "computedHash" to it.computedHash,
+        "match" to it.match,
+      )
+    },
+  )
+  documentSignerCertificate?.let { put("documentSignerCertificate", it.toNativeMap()) }
+  countrySigningCertificate?.let { put("countrySigningCertificate", it.toNativeMap()) }
+}
+
+private fun CertificateInfo.toNativeMap(): Map<String, Any?> =
+  mapOf(
+    "subject" to subject,
+    "issuer" to issuer,
+    "serialNumber" to serialNumber,
+    "notBefore" to notBefore,
+    "notAfter" to notAfter,
+    "signatureAlgorithm" to signatureAlgorithm,
+    "pem" to pem,
+  )

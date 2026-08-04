@@ -31,6 +31,57 @@ export enum NfcPassportReaderErrorCode {
   READ_FAILED = 'READ_FAILED',
 }
 
+/** An X.509 certificate from the document's signing chain. */
+export type CertificateInfo = {
+  /** Distinguished name of the certificate's subject. */
+  subject: string;
+  /** Distinguished name of the issuer. */
+  issuer: string;
+  serialNumber: string;
+  /** ISO-8601 where the platform provides a parseable date, else as printed. */
+  notBefore: string;
+  notAfter: string;
+  signatureAlgorithm: string;
+  /** The whole certificate, PEM encoded — feed straight to OpenSSL or a JCA parser. */
+  pem: string;
+};
+
+/** One data group's hash as claimed by the SOD versus as computed from the chip. */
+export type DataGroupHashEntry = {
+  /** `DG1`, `DG2`, … */
+  dataGroup: string;
+  /** Hex, as recorded in the SOD. */
+  sodHash: string;
+  /** Hex, computed from the bytes actually read. */
+  computedHash: string;
+  match: boolean;
+};
+
+/**
+ * The signed evidence behind the verdict, for archiving or independent
+ * re-verification off-device.
+ */
+export type DocumentSecurityObject = {
+  /**
+   * EF.SOD, base64 DER. This is the authoritative artefact: a CMS `SignedData`
+   * containing the Document Signer certificate, the **signature** over the
+   * signed attributes, and the data-group hashes. Keep this if you need to prove
+   * later what the chip presented, or to re-verify with your own toolchain.
+   */
+  sod: string;
+  /** Parsed from the SOD. Absent only if the SOD carried no certificate. */
+  documentSignerCertificate?: CertificateInfo;
+  /**
+   * The CSCA the Document Signer chained to. Absent when no master list was
+   * available or the chain did not validate.
+   */
+  countrySigningCertificate?: CertificateInfo;
+  /** Digest algorithm the SOD used, e.g. `SHA-256`. */
+  hashAlgorithm: string;
+  /** Per-data-group hash comparison, covering the groups that were read. */
+  dataGroupHashes: DataGroupHashEntry[];
+};
+
 /** Outcome of on-device Passive Authentication. */
 export type PassportVerification = {
   /**
@@ -45,6 +96,13 @@ export type PassportVerification = {
   passportDataNotTampered: boolean;
   /** Human-readable reasons any of the above are false. */
   errors: string[];
+  /**
+   * The certificates, signature and hashes the verdict was derived from.
+   *
+   * Absent only if the SOD could not be read or parsed at all — in which case
+   * all three booleans above are false.
+   */
+  securityObject?: DocumentSecurityObject;
 };
 
 /** Parsed document data plus the verification outcome. */

@@ -10,6 +10,8 @@ import {
   type PassportResult,
 } from 'expo-nfc-passport-reader';
 import { useCallback, useEffect, useState } from 'react';
+
+import { MrzScanner } from './MrzScanner';
 import {
   ActivityIndicator,
   Button,
@@ -44,8 +46,9 @@ export default function App() {
   const [supported, setSupported] = useState<boolean | null>(null);
   const [enabled, setEnabled] = useState<boolean | null>(null);
 
+  const [scanning, setScanning] = useState(false);
   const [reading, setReading] = useState(false);
-  const [status, setStatus] = useState('Enter the MRZ values printed on the document.');
+  const [status, setStatus] = useState('Scan the MRZ, or type the values in.');
   const [derived, setDerived] = useState<string | null>(null);
   const [result, setResult] = useState<PassportResult | null>(null);
   const [showRaw, setShowRaw] = useState(false);
@@ -120,6 +123,26 @@ export default function App() {
 
   const canRead = documentNo.length > 0 && birthDate.length > 0 && expiryDate.length > 0;
 
+  if (scanning) {
+    return (
+      <MrzScanner
+        onCancel={() => setScanning(false)}
+        onFound={(mrz) => {
+          // findMrz already verified every check digit, so these values are
+          // known good before any NFC session starts.
+          setDocumentNo(mrz.bacKey.documentNo);
+          setBirthDate(mrz.bacKey.birthDate);
+          setExpiryDate(mrz.bacKey.expiryDate);
+          setScanning(false);
+          setStatus(
+            `Scanned ${mrz.format}: ${mrz.givenNames} ${mrz.surname}`.trim() +
+              ' — check digits all verified.'
+          );
+        }}
+      />
+    );
+  }
+
   return (
     <SafeAreaView style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -136,6 +159,7 @@ export default function App() {
         </Section>
 
         <Section title="MRZ">
+          <Button title="Scan MRZ with camera" onPress={() => setScanning(true)} />
           <Field label="Document number" value={documentNo} onChange={setDocumentNo} hint="L898902C3" />
           <Field label="Date of birth" value={birthDate} onChange={setBirthDate} hint="1974-08-12" />
           <Field label="Expiry date" value={expiryDate} onChange={setExpiryDate} hint="2012-04-15" />
@@ -214,17 +238,7 @@ export default function App() {
               />
               {showRaw ? (
                 <Text style={styles.mono} selectable>
-                  {JSON.stringify(
-                    // The portrait is huge; show its size instead of the bytes.
-                    {
-                      ...result,
-                      originalFacePhoto: result.originalFacePhoto
-                        ? `<${result.originalFacePhoto.length} base64 chars>`
-                        : undefined,
-                    },
-                    null,
-                    2
-                  )}
+                  {JSON.stringify(elideBlobs(result), null, 2)}
                 </Text>
               ) : null}
             </Section>
@@ -260,12 +274,65 @@ function Verdict({ result }: { result: PassportResult }) {
           • {error}
         </Text>
       ))}
+
+      {verification.securityObject ? (
+        <>
+          <Row label="SOD hash algorithm" value={verification.securityObject.hashAlgorithm} />
+          <Row
+            label="Data groups hashed"
+            value={verification.securityObject.dataGroupHashes
+              .map((entry) => `${entry.dataGroup}${entry.match ? '' : ' ✗'}`)
+              .join(', ')}
+          />
+          <Row
+            label="Signed by"
+            value={
+              verification.securityObject.documentSignerCertificate?.subject ?? '— no certificate'
+            }
+          />
+          <Row
+            label="Issuer CSCA"
+            value={verification.securityObject.countrySigningCertificate?.subject ?? '— not chained'}
+          />
+        </>
+      ) : null}
     </Section>
   );
 }
 
 const yesNo = (value: boolean) => (value ? 'yes' : 'no');
 const tristate = (value: boolean | null) => (value === null ? '…' : yesNo(value));
+
+/**
+ * Replaces the large base64 payloads with a size marker so the JSON stays
+ * readable on a phone. The real values are all present in `result` — the SOD and
+ * the PEM certificates are what you would archive or post to a backend for
+ * independent re-verification.
+ */
+function elideBlobs(result: PassportResult) {
+  const size = (value?: string) => (value ? `<${value.length} chars>` : undefined);
+  const security = result.verification.securityObject;
+
+  return {
+    ...result,
+    originalFacePhoto: size(result.originalFacePhoto),
+    verification: {
+      ...result.verification,
+      securityObject: security
+        ? {
+            ...security,
+            sod: size(security.sod),
+            documentSignerCertificate: security.documentSignerCertificate
+              ? { ...security.documentSignerCertificate, pem: size(security.documentSignerCertificate.pem) }
+              : undefined,
+            countrySigningCertificate: security.countrySigningCertificate
+              ? { ...security.countrySigningCertificate, pem: size(security.countrySigningCertificate.pem) }
+              : undefined,
+          }
+        : undefined,
+    },
+  };
+}
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (

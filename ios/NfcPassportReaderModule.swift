@@ -154,12 +154,7 @@ public class NfcPassportReaderModule: Module {
       "gender": passport.gender,
       "nationality": passport.nationality,
       "mrz": passport.passportMRZ,
-      "verification": [
-        "passportCorrectlySigned": passport.passportCorrectlySigned,
-        "documentSigningCertificateVerified": passport.documentSigningCertificateVerified,
-        "passportDataNotTampered": passport.passportDataNotTampered,
-        "errors": verificationErrors,
-      ] as [String: Any],
+      "verification": verification(passport, errors: verificationErrors),
     ]
 
     if let placeOfBirth = passport.placeOfBirth {
@@ -179,6 +174,78 @@ public class NfcPassportReaderModule: Module {
     }
 
     return result
+  }
+
+  private static func verification(
+    _ passport: NFCPassportModel, errors: [String]
+  ) -> [String: Any?] {
+    var result: [String: Any?] = [
+      "passportCorrectlySigned": passport.passportCorrectlySigned,
+      "documentSigningCertificateVerified": passport.documentSigningCertificateVerified,
+      "passportDataNotTampered": passport.passportDataNotTampered,
+      "errors": errors,
+    ]
+
+    // The SOD is the CMS SignedData holding the certificates, the signature over
+    // the signed attributes, and the data group hashes. Returning it raw lets a
+    // caller archive the evidence or re-verify with their own toolchain.
+    if let sod = passport.getDataGroup(.SOD) {
+      var securityObject: [String: Any?] = [
+        "sod": Data(sod.data).base64EncodedString(),
+        // The hash algorithm is not surfaced separately by the reader, so read it
+        // off a parsed entry; all entries share it.
+        "hashAlgorithm": inferHashAlgorithm(passport),
+        "dataGroupHashes": passport.dataGroupHashes
+          .sorted { $0.key.getName() < $1.key.getName() }
+          .map { _, hash in
+            [
+              "dataGroup": hash.id,
+              "sodHash": hash.sodHash,
+              "computedHash": hash.computedHash,
+              "match": hash.match,
+            ]
+          },
+      ]
+
+      if let signer = passport.documentSigningCertificate {
+        securityObject["documentSignerCertificate"] = certificate(signer)
+      }
+      if let csca = passport.countrySigningCertificate {
+        securityObject["countrySigningCertificate"] = certificate(csca)
+      }
+
+      result["securityObject"] = securityObject
+    }
+
+    return result
+  }
+
+  /// Derives the SOD digest algorithm from a computed hash length, since the
+  /// reader does not expose it directly.
+  private static func inferHashAlgorithm(_ passport: NFCPassportModel) -> String {
+    guard let sample = passport.dataGroupHashes.values.first?.sodHash else {
+      return "unknown"
+    }
+    switch sample.count {
+    case 40: return "SHA-1"
+    case 56: return "SHA-224"
+    case 64: return "SHA-256"
+    case 96: return "SHA-384"
+    case 128: return "SHA-512"
+    default: return "unknown"
+    }
+  }
+
+  private static func certificate(_ wrapper: X509Wrapper) -> [String: Any?] {
+    [
+      "subject": wrapper.getSubjectName() ?? "",
+      "issuer": wrapper.getIssuerName() ?? "",
+      "serialNumber": wrapper.getSerialNumber() ?? "",
+      "notBefore": wrapper.getNotBeforeDate() ?? "",
+      "notAfter": wrapper.getNotAfterDate() ?? "",
+      "signatureAlgorithm": wrapper.getSignatureAlgorithm() ?? "",
+      "pem": wrapper.certToPEM(),
+    ]
   }
 
   private static func mapError(_ error: Error) -> Exception {

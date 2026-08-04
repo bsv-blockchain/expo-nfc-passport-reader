@@ -1,0 +1,228 @@
+import TextRecognition from '@react-native-ml-kit/text-recognition';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import { findMrz, type ParsedMrz } from 'expo-nfc-passport-reader';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Button, Pressable, StyleSheet, Text, View } from 'react-native';
+
+/**
+ * Camera + OCR front end for the MRZ.
+ *
+ * The library does no OCR — that is a camera concern with heavy native
+ * dependencies. It does provide `findMrz`, which locates the MRZ rows inside
+ * noisy recognised text and verifies every check digit. That check is what makes
+ * this workable: we can keep capturing until a scan verifies, instead of trusting
+ * one blurry frame and failing later during the NFC read.
+ *
+ * Two things learned the hard way on device:
+ *
+ *  - **Do not ask the user to fill the frame with the MRZ strip.** Phone cameras
+ *    have a minimum focus distance of roughly 10cm; framing a 2cm-tall strip
+ *    pushes the document inside it and nothing ever focuses. Capture the whole
+ *    data page from a comfortable distance instead and let `findMrz` do the
+ *    locating.
+ *  - **Never pass `skipProcessing`.** It bypasses the sharpening that makes
+ *    OCR-B legible.
+ */
+export function MrzScanner({
+  onFound,
+  onCancel,
+}: {
+  onFound: (mrz: ParsedMrz) => void;
+  onCancel: () => void;
+}) {
+  const [permission, requestPermission] = useCameraPermissions();
+  const camera = useRef<CameraView>(null);
+  const active = useRef(true);
+
+  const [ready, setReady] = useState(false);
+  const [attempts, setAttempts] = useState(0);
+  const [message, setMessage] = useState('Hold the whole data page in view, about 20cm away.');
+
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+
+  /** One capture → OCR → parse cycle. Returns true when a valid MRZ was found. */
+  const attempt = useCallback(async (): Promise<boolean> => {
+    const photo = await camera.current?.takePictureAsync({
+      quality: 1,
+      // No skipProcessing: the processed image is markedly sharper, and OCR-B
+      // at page distance needs every bit of that.
+      shutterSound: false,
+    });
+    if (!photo?.uri) {
+      return false;
+    }
+
+    const recognised = await TextRecognition.recognize(photo.uri);
+    const mrz = findMrz(recognised.text);
+
+    if (!active.current) {
+      return false;
+    }
+
+    if (!mrz) {
+      setMessage('No MRZ rows found yet. Flatten the page and avoid glare.');
+      return false;
+    }
+    if (!mrz.valid) {
+      // Check digits caught a misread. Worth another frame rather than a failed
+      // NFC session.
+      setMessage(`Partially read (${mrz.failedChecks.join(', ')}). Keep holding steady…`);
+      return false;
+    }
+
+    onFound(mrz);
+    return true;
+  }, [onFound]);
+
+  // Capture in a loop until something verifies. Far better than a manual shutter:
+  // the user just holds the document still and it resolves itself.
+  useEffect(() => {
+    if (!ready || !permission?.granted) {
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      while (!cancelled && active.current) {
+        try {
+          if (await attempt()) {
+            return;
+          }
+        } catch (error) {
+          if (!cancelled) {
+            setMessage(`Scan error: ${(error as Error).message}`);
+          }
+        }
+        if (!cancelled) {
+          setAttempts((count) => count + 1);
+        }
+        // Give autofocus time to settle between frames.
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, permission?.granted, attempt]);
+
+  if (!permission) {
+    return (
+      <View style={styles.centered}>
+        <ActivityIndicator />
+      </View>
+    );
+  }
+
+  if (!permission.granted) {
+    return (
+      <View style={styles.centered}>
+        <Text style={styles.centeredText}>Camera access is needed to scan the MRZ.</Text>
+        <Button title="Grant camera access" onPress={requestPermission} />
+        <Button title="Enter manually instead" onPress={onCancel} />
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.fill}>
+      <CameraView
+        ref={camera}
+        style={styles.fill}
+        facing="back"
+        autofocus="on"
+        onCameraReady={() => setReady(true)}>
+        <View style={styles.overlay}>
+          {/*
+            Outer frame is the whole data page; the inner strip shows where the
+            MRZ should land. This deliberately guides *alignment* rather than
+            asking the user to move closer — framing the strip alone pushes the
+            document inside the lens's minimum focus distance.
+          */}
+          <View style={styles.pageGuide}>
+            <View style={styles.mrzBand}>
+              <Text style={styles.bandLabel}>line up the two code rows here</Text>
+            </View>
+          </View>
+
+          <View style={styles.instructions}>
+            <Text style={styles.step}>1. Lay the passport flat, photo page up</Text>
+            <Text style={styles.step}>2. Fit the whole page in the frame, about 20cm away</Text>
+            <Text style={styles.step}>3. Line the code rows up with the strip</Text>
+            <Text style={styles.step}>4. Hold still — it scans on its own</Text>
+          </View>
+
+          <View style={styles.messageBox}>
+            <Text style={styles.message}>{message}</Text>
+            <Text style={styles.hint}>
+              {ready ? `Scanning continuously — ${attempts} frame(s) tried` : 'Starting camera…'}
+            </Text>
+          </View>
+        </View>
+      </CameraView>
+
+      <View style={styles.controls}>
+        <Text style={styles.tip}>
+          Keep the passport flat on a surface in even light. Tilting causes glare across the MRZ,
+          which is the usual reason it will not read.
+        </Text>
+        <Pressable style={styles.cancel} onPress={onCancel}>
+          <Text style={styles.cancelText}>Enter values manually</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1, backgroundColor: '#000' },
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
+  centeredText: { textAlign: 'center' },
+  overlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16, gap: 14 },
+  pageGuide: {
+    width: '94%',
+    // A passport data page is roughly 125x88mm — about 1.42:1.
+    aspectRatio: 1.42,
+    borderWidth: 2,
+    borderColor: 'rgba(255,255,255,0.85)',
+    borderRadius: 8,
+    justifyContent: 'flex-end',
+  },
+  mrzBand: {
+    // The MRZ occupies roughly the bottom fifth of a TD3 data page.
+    height: '20%',
+    margin: 6,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#ffd60a',
+    borderRadius: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bandLabel: { color: '#ffd60a', fontSize: 11, fontWeight: '600' },
+  instructions: {
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    padding: 10,
+    borderRadius: 6,
+    gap: 3,
+    alignSelf: 'stretch',
+  },
+  step: { color: '#fff', fontSize: 12 },
+  messageBox: {
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    padding: 10,
+    borderRadius: 6,
+    gap: 2,
+  },
+  message: { color: '#fff', textAlign: 'center' },
+  hint: { color: '#bbb', fontSize: 11, textAlign: 'center' },
+  controls: { padding: 20, gap: 12, backgroundColor: '#fff' },
+  tip: { fontSize: 12, color: '#555' },
+  cancel: { paddingVertical: 12, alignItems: 'center' },
+  cancelText: { color: '#0a84ff', fontSize: 16 },
+});
