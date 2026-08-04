@@ -20,7 +20,9 @@ describe('fromMrzDate', () => {
 
   it('round-trips with toMrzDate', () => {
     expect(toMrzDate(fromMrzDate('740812', { kind: 'birth', referenceYear: 2026 }))).toBe('740812');
-    expect(toMrzDate(fromMrzDate('120415', { kind: 'expiry', referenceYear: 2026 }))).toBe('120415');
+    expect(toMrzDate(fromMrzDate('120415', { kind: 'expiry', referenceYear: 2026 }))).toBe(
+      '120415'
+    );
   });
 
   it('rejects anything that is not six digits', () => {

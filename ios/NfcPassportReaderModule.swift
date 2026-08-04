@@ -1,15 +1,265 @@
+import CoreNFC
 import ExpoModulesCore
+import NFCPassportReader
+
+/// Pre-normalised BAC material. The JS layer owns date parsing and check-digit
+/// derivation, so this side performs no interpretation of its own.
+struct ReadPassportOptions: Record {
+  @Field var documentNo: String = ""
+  @Field var birthDate: String = ""
+  @Field var expiryDate: String = ""
+  @Field var mrzKey: String = ""
+  @Field var includeImages: Bool = false
+  @Field var timeoutMs: Int = 60000
+  @Field var masterListPath: String?
+}
 
 public class NfcPassportReaderModule: Module {
   public func definition() -> ModuleDefinition {
     Name("NfcPassportReader")
 
-    Events("onChange")
+    // Declared for API symmetry with Android; iOS's system sheet owns tag
+    // discovery and NFC cannot be toggled, so neither event ever fires here.
+    Events("onTagDiscovered", "onNfcStateChanged")
 
-    AsyncFunction("setValueAsync") { (value: String) in
-      self.sendEvent("onChange", [
-        "value": value
-      ])
+    AsyncFunction("readPassport") { (options: ReadPassportOptions) -> [String: Any?] in
+      try await self.readPassport(options)
+    }
+
+    // Deliberately a no-op.
+    //
+    // iOS's system NFC sheet provides its own Cancel button, which produces
+    // USER_CANCELED through the normal error path, and NFCPassportReader 2.3
+    // keeps its NFCTagReaderSession private with no public way to invalidate
+    // it. Faking cancellation by abandoning the Swift task would leave the
+    // sheet on screen and a continuation suspended forever, so the honest
+    // behaviour is to do nothing and document it.
+    Function("stopReading") {
+      // Intentionally empty. See above.
+    }
+
+    AsyncFunction("isNfcSupported") { () -> Bool in
+      NFCNDEFReaderSession.readingAvailable
+    }
+
+    // Present so the shared JS surface can call it, though the JS layer routes
+    // iOS to isNfcSupported: iOS exposes no user-facing NFC toggle.
+    AsyncFunction("isNfcEnabled") { () -> Bool in
+      NFCNDEFReaderSession.readingAvailable
+    }
+
+    // iOS has no NFC settings screen to open.
+    AsyncFunction("openNfcSettings") { () -> Bool in
+      false
     }
   }
+
+  private func readPassport(_ options: ReadPassportOptions) async throws -> [String: Any?] {
+    guard NFCNDEFReaderSession.readingAvailable else {
+      throw NfcUnsupportedException()
+    }
+
+    let masterList = try masterListURL(options.masterListPath)
+    // One reader per read: a shared instance would let a finished session's
+    // state bleed into the next one. JS already serialises reads.
+    let reader = PassportReader(masterListURL: masterList)
+
+    // Read only what we surface, plus SOD, which Passive Authentication needs.
+    // DG11 is optional per ICAO 9303 and simply absent on many documents; the
+    // reader skips data groups the chip does not advertise in COM.
+    var tags: [DataGroupId] = [.COM, .SOD, .DG1, .DG11]
+    if options.includeImages {
+      tags.append(.DG2)
+    }
+
+    // `timeoutMs` is not applied here. iOS runs its own session timeout, which
+    // properly invalidates the session and surfaces as TIMEOUT; racing a
+    // deadline of our own would settle the promise while leaving the sheet on
+    // screen and the reader's continuation suspended for good.
+    do {
+      let passport = try await reader.readPassport(
+        mrzKey: options.mrzKey,
+        tags: tags,
+        customDisplayMessage: Self.displayMessage
+      )
+      return Self.serialize(
+        passport,
+        includeImages: options.includeImages,
+        hadMasterList: masterList != nil
+      )
+    } catch {
+      throw Self.mapError(error)
+    }
+  }
+
+  /// Resolves the CSCA master list: a caller-supplied override, else the copy
+  /// bundled with this pod.
+  ///
+  /// An explicitly supplied path that does not exist is a hard error — the
+  /// caller named a specific list, so ignoring it would be wrong. A *missing
+  /// bundled* list returns nil, and verification then reports
+  /// `passportCorrectlySigned = false` with an explicit reason rather than
+  /// failing the read outright. No CSCA list ships by default; see
+  /// `scripts/build-master-list.md`.
+  private func masterListURL(_ overridePath: String?) throws -> URL? {
+    if let overridePath {
+      let url = URL(fileURLWithPath: overridePath)
+      guard FileManager.default.fileExists(atPath: url.path) else {
+        throw MasterListMissingException(overridePath)
+      }
+      return url
+    }
+    return Self.bundledMasterListURL()
+  }
+
+  private static func bundledMasterListURL() -> URL? {
+    // Resource bundles resolve differently for static vs dynamic linkage, so
+    // check the module bundle and the app bundle, directly and nested.
+    for candidate in [Bundle(for: NfcPassportReaderModule.self), Bundle.main] {
+      if let url = candidate.url(forResource: "masterList", withExtension: "pem") {
+        return url
+      }
+      if let nested = candidate.url(
+        forResource: "ExpoNfcPassportReaderAssets", withExtension: "bundle"),
+        let nestedBundle = Bundle(url: nested),
+        let url = nestedBundle.url(forResource: "masterList", withExtension: "pem") {
+        return url
+      }
+    }
+    return nil
+  }
+
+  private static func serialize(
+    _ passport: NFCPassportModel, includeImages: Bool, hadMasterList: Bool
+  ) -> [String: Any?] {
+    var verificationErrors = passport.verificationErrors.map { String(describing: $0) }
+    if !hadMasterList {
+      // Without trust anchors the issuer cannot be established. Say so, rather
+      // than letting passportCorrectlySigned == false look like a bad document.
+      verificationErrors.append(
+        "No CSCA master list is available, so the document's issuer could not be established."
+      )
+    }
+
+    // Built incrementally: a dictionary literal containing a nil crashes with
+    // an uncatchable ObjC exception, which is how the predecessor library took
+    // down host apps on documents with absent DG11 fields.
+    var result: [String: Any?] = [
+      // Raw yyMMdd — the JS layer expands the century.
+      "birthDate": passport.dateOfBirth,
+      "expiryDate": passport.documentExpiryDate,
+      "documentNo": passport.documentNumber,
+      "firstName": passport.firstName,
+      "lastName": passport.lastName,
+      "gender": passport.gender,
+      "nationality": passport.nationality,
+      "mrz": passport.passportMRZ,
+      "verification": [
+        "passportCorrectlySigned": passport.passportCorrectlySigned,
+        "documentSigningCertificateVerified": passport.documentSigningCertificateVerified,
+        "passportDataNotTampered": passport.passportDataNotTampered,
+        "errors": verificationErrors,
+      ] as [String: Any],
+    ]
+
+    if let placeOfBirth = passport.placeOfBirth {
+      result["placeOfBirth"] = placeOfBirth
+    }
+    if let personalNumber = passport.personalNumber {
+      result["identityNo"] = personalNumber
+    }
+
+    if includeImages {
+      // Always JPEG, whatever the chip stored, so the value drops straight into
+      // an <Image>. Chips commonly hold JPEG2000, which RN cannot render.
+      if let image = passport.passportImage,
+        let jpeg = image.jpegData(compressionQuality: 0.9) {
+        result["originalFacePhoto"] = jpeg.base64EncodedString()
+      }
+    }
+
+    return result
+  }
+
+  private static func mapError(_ error: Error) -> Exception {
+    guard let readerError = error as? NFCPassportReaderError else {
+      return ReadFailedException(error.localizedDescription)
+    }
+
+    switch readerError {
+    case .InvalidMRZKey:
+      return InvalidMrzKeyException()
+    case .ConnectionError, .NoConnectedTag, .TagNotValid, .MoreThanOneTagFound:
+      return TagLostException()
+    case .TimeOutError:
+      return TimeoutException()
+    case .UserCanceled:
+      return UserCanceledException()
+    case .NFCNotSupported:
+      return NfcUnsupportedException()
+    default:
+      return ReadFailedException(readerError.errorDescription ?? String(describing: readerError))
+    }
+  }
+
+  private static let displayMessage: (NFCViewDisplayMessage) -> String? = { message in
+    switch message {
+    case .requestPresentPassport:
+      return "Hold your iPhone near the document's NFC chip."
+    case .authenticatingWithPassport(let progress):
+      return "Authenticating… \(progress)%"
+    case .readingDataGroupProgress(let dataGroup, let progress):
+      return "Reading \(dataGroup.getName())… \(progress)%"
+    case .successfulRead:
+      return "Document read."
+    case .error(let error):
+      return error.errorDescription
+    default:
+      return message.description
+    }
+  }
+}
+
+// MARK: - Exceptions
+//
+// The `code` each of these produces is what reaches JS as `error.code`, and it
+// must stay in step with NfcPassportReaderErrorCode in the TypeScript types.
+
+internal final class InvalidMrzKeyException: Exception {
+  override var code: String { "INVALID_MRZ_KEY" }
+  override var reason: String {
+    "The document rejected the derived key. Check the document number, date of birth and expiry date."
+  }
+}
+
+internal final class TagLostException: Exception {
+  override var code: String { "TAG_LOST" }
+  override var reason: String { "Lost contact with the document before the read completed." }
+}
+
+internal final class TimeoutException: Exception {
+  override var code: String { "TIMEOUT" }
+  override var reason: String { "The read did not complete in time." }
+}
+
+internal final class UserCanceledException: Exception {
+  override var code: String { "USER_CANCELED" }
+  override var reason: String { "The read was cancelled." }
+}
+
+internal final class NfcUnsupportedException: Exception {
+  override var code: String { "NFC_UNSUPPORTED" }
+  override var reason: String { "This device cannot read NFC documents." }
+}
+
+internal final class MasterListMissingException: GenericException<String> {
+  override var code: String { "PA_FAILED" }
+  override var reason: String {
+    "Cannot verify the document: the CSCA master list is unavailable (\(param))."
+  }
+}
+
+internal final class ReadFailedException: GenericException<String> {
+  override var code: String { "READ_FAILED" }
+  override var reason: String { "Failed to read the document: \(param)" }
 }

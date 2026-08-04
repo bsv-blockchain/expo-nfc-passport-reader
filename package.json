@@ -44,7 +44,8 @@
   "jest": {
     "testEnvironment": "node",
     "roots": [
-      "<rootDir>/src"
+      "<rootDir>/src",
+      "<rootDir>/plugin"
     ],
     "transform": {
       "^.+\\.[jt]sx?$": [

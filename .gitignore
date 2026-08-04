@@ -61,3 +61,7 @@ build/
 
 # Expo
 .expo/
+
+# Generated native projects (expo prebuild)
+example/ios/
+example/android/

@@ -1,2 +1,11 @@
-<manifest>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!--
+    Declared here so consuming apps inherit it through manifest merging and do
+    not have to remember it. `required="false"` keeps the app installable on
+    devices without NFC hardware; call isNfcSupported() before offering a read.
+  -->
+  <uses-permission android:name="android.permission.NFC" />
+  <uses-feature
+    android:name="android.hardware.nfc"
+    android:required="false" />
 </manifest>

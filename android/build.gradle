@@ -15,4 +15,31 @@ android {
   lintOptions {
     abortOnError false
   }
+  packagingOptions {
+    // jmrtd, scuba and BouncyCastle ship overlapping metadata files.
+    resources {
+      excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*']
+    }
+  }
+}
+
+dependencies {
+  // Every version is pinned deliberately. The predecessor library used dynamic
+  // versions ("+") for React Native and Gson, which makes builds irreproducible
+  // and lets a transitive release break consumers silently.
+
+  // eMRTD protocol stack. LGPL — consumed unmodified so it stays replaceable;
+  // see THIRD_PARTY_LICENSES.md.
+  implementation 'org.jmrtd:jmrtd:0.7.18'
+  implementation 'net.sf.scuba:scuba-sc-android:0.0.20'
+
+  // jmrtd's own crypto provider. Pinned to the version jmrtd 0.7.18 declares:
+  // upgrading needs a device pass against real chips first, because jmrtd and
+  // cert-cvc both bind to this API surface.
+  implementation 'org.bouncycastle:bcprov-jdk15on:1.64'
+
+  // Portrait decoding: chips store DG2 as JPEG2000 (jj2000) or, for
+  // fingerprints, WSQ (jnbis). Needed to hand JavaScript a renderable JPEG.
+  implementation 'edu.ucar:jj2000:5.2'
+  implementation 'com.github.mhshams:jnbis:1.1.0'
 }

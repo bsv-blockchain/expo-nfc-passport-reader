@@ -110,9 +110,13 @@ function expandDates(native: NativePassportResult): PassportResult {
 /**
  * Cancels an in-progress read. Safe to call when nothing is running.
  *
- * On iOS this dismisses the system NFC sheet; on Android it tears down
- * foreground dispatch. Either way a pending {@link readPassport} rejects with
- * `USER_CANCELED`.
+ * **Android only.** There it tears down foreground dispatch and the pending
+ * {@link readPassport} rejects with `USER_CANCELED`.
+ *
+ * On iOS this does nothing: the system NFC sheet has its own Cancel button —
+ * which does produce `USER_CANCELED` — and the underlying reader exposes no way
+ * to invalidate its session. Calling this is harmless, but do not rely on it to
+ * dismiss the sheet.
  */
 export function stopReading(): void {
   NfcPassportReaderModule.stopReading();

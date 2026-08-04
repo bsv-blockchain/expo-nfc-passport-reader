@@ -1,0 +1,82 @@
+package org.bsvblockchain.nfcpassportreader
+
+import android.content.Context
+import java.io.File
+import java.io.InputStream
+import java.security.cert.CertificateFactory
+import java.security.cert.TrustAnchor
+import java.security.cert.X509Certificate
+
+/**
+ * CSCA trust anchors for Passive Authentication.
+ *
+ * The list is a PEM bundle of Country Signing CA certificates, derived from the
+ * ICAO PKD master list. The same file is shipped to both platforms — iOS feeds
+ * it to OpenSSL's `X509_LOOKUP_file`, and here it becomes a set of
+ * [TrustAnchor]s for `CertPathValidator`.
+ */
+object MasterList {
+  /** Bundled asset name, kept in step with the iOS resource bundle. */
+  const val ASSET_NAME = "masterList.pem"
+
+  private var cached: Set<TrustAnchor>? = null
+
+  /**
+   * Loads the trust anchors, preferring a caller-supplied override.
+   *
+   * An explicitly supplied path that cannot be read is a hard error: the caller
+   * named a specific list, so quietly ignoring it would be wrong.
+   *
+   * A *missing bundled* list is not an error — it yields an empty set, and
+   * [PassiveAuthentication] then reports `passportCorrectlySigned = false` with
+   * an explicit reason. That keeps the library usable for callers who only need
+   * data-integrity checking, without ever reporting an unverified document as
+   * verified. No CSCA list ships by default; see `scripts/build-master-list.md`.
+   *
+   * @param overridePath absolute path to a PEM bundle, for supplying a fresher
+   *   list than the shipped release without waiting for a package update.
+   * @throws MasterListUnavailableException if [overridePath] cannot be read.
+   */
+  fun trustAnchors(context: Context, overridePath: String?): Set<TrustAnchor> {
+    if (overridePath != null) {
+      val file = File(overridePath)
+      if (!file.isFile) {
+        throw MasterListUnavailableException(overridePath)
+      }
+      return file.inputStream().use { parse(it, overridePath) }
+    }
+
+    cached?.let {
+      return it
+    }
+
+    val anchors =
+      try {
+        context.assets.open(ASSET_NAME).use { parse(it, ASSET_NAME) }
+      } catch (e: Exception) {
+        // No bundled list. Verification proceeds and reports the gap.
+        emptySet()
+      }
+
+    cached = anchors
+    return anchors
+  }
+
+  private fun parse(stream: InputStream, source: String): Set<TrustAnchor> {
+    val certificates =
+      try {
+        // generateCertificates reads every PEM block in the bundle.
+        CertificateFactory.getInstance("X.509").generateCertificates(stream)
+      } catch (e: Exception) {
+        throw MasterListUnavailableException("$source is not a readable PEM bundle (${e.message})")
+      }
+
+    val anchors =
+      certificates.filterIsInstance<X509Certificate>().map { TrustAnchor(it, null) }.toSet()
+
+    if (anchors.isEmpty()) {
+      throw MasterListUnavailableException("$source contains no X.509 certificates")
+    }
+    return anchors
+  }
+}

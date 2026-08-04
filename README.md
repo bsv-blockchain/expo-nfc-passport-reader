@@ -1,3 +1,219 @@
 # expo-nfc-passport-reader
 
-Reads NFC-enabled passports and ID cards on device, with on-device Passive Authentication.
+Reads NFC-enabled passports and ID cards (eMRTDs) on device, and verifies them
+on device. Returns the document's data plus an explicit verdict on whether it is
+authentic.
+
+- **iOS** — [NFCPassportReader](https://github.com/AndyQ/NFCPassportReader) over CoreNFC
+- **Android** — [jmrtd](https://jmrtd.org/) over `IsoDep`
+- Passive Authentication on both platforms: SOD signature, data-group hashes, CSCA chain
+
+> **Expo Go will never work.** CoreNFC, OpenSSL and jmrtd are not in it. You need
+> a [development build](https://docs.expo.dev/develop/development-builds/introduction/).
+> There is no simulator or emulator support either — NFC needs real hardware.
+
+## What this does and does not prove
+
+The part to read before trusting a result.
+
+`readPassport` resolving does **not** mean the document is genuine. It means the
+chip answered. Authenticity lives in `result.verification`:
+
+| Field | Means | If false |
+| --- | --- | --- |
+| `documentSigningCertificateVerified` | The SOD's signature checks out under the Document Signer certificate in the SOD. | The signed manifest is broken or forged. |
+| `passportDataNotTampered` | Every data group **that was read** hashes to the value the SOD records. | Chip contents disagree with the signed manifest. |
+| `passportCorrectlySigned` | The Document Signer certificate chains to a trusted CSCA. | The issuer could not be established. |
+
+The one that catches a **fabricated** document is `passportCorrectlySigned` —
+without it, an attacker who generates their own key pair and signs a consistent
+set of data groups passes the first two checks. It needs a CSCA master list,
+which **this package does not ship** (the ICAO PKD is not redistributable). See
+[`scripts/build-master-list.md`](scripts/build-master-list.md). Until you supply
+one, `passportCorrectlySigned` is always `false` and `verification.errors` says
+why.
+
+Two further limits worth knowing:
+
+- `passportDataNotTampered` covers only the data groups actually read (DG1,
+  DG11, plus DG2 when `includeImages` is set). It says nothing about DG3–DG16.
+- No Active or Chip Authentication, so a **cloned** chip — a byte-for-byte copy
+  of a genuine one — is not detected.
+
+## Install
+
+```sh
+npx expo install expo-nfc-passport-reader
+```
+
+Add the config plugin, then rebuild. It writes the iOS `Info.plist` keys and
+entitlement iOS requires before it will show the NFC sheet at all:
+
+```json
+{
+  "expo": {
+    "plugins": [
+      ["expo-nfc-passport-reader", {
+        "nfcReaderUsageDescription": "We read your passport chip to verify your identity."
+      }]
+    ]
+  }
+}
+```
+
+```sh
+npx expo prebuild --clean
+```
+
+Android needs no plugin configuration — the NFC permission and `uses-feature`
+come from the library's own manifest through merging.
+
+### Plugin options
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `nfcReaderUsageDescription` | generic string | `NFCReaderUsageDescription`. Never overwrites one you set yourself. |
+| `selectIdentifiers` | ICAO LDS1 AIDs | Extra ISO-7816 AIDs, for national cards with their own. Merged with the defaults. |
+| `mergeDefaultSelectIdentifiers` | `true` | Set `false` to replace the defaults. Dropping `A0000002471001` stops iOS talking to passports at all. |
+
+You also need the **Near Field Communication Tag Reading** capability on your
+Apple developer App ID. The plugin writes the entitlement; only Apple grants the
+capability.
+
+## Use
+
+```ts
+import { readPassport, isNfcSupported, NfcPassportReaderErrorCode } from 'expo-nfc-passport-reader';
+
+if (!(await isNfcSupported())) return;
+
+try {
+  const result = await readPassport({
+    // Read these off the printed MRZ.
+    bacKey: {
+      documentNo: 'L898902C3',
+      birthDate: '1974-08-12', // YYYY-MM-DD
+      expiryDate: '2012-04-15', // YYYY-MM-DD
+    },
+    includeImages: true,
+  });
+
+  if (!result.verification.passportCorrectlySigned) {
+    console.warn('Issuer not established:', result.verification.errors);
+  }
+
+  console.log(result.lastName, result.firstName, result.birthDate);
+} catch (error) {
+  if (error.code === NfcPassportReaderErrorCode.INVALID_MRZ_KEY) {
+    // Almost always mistyped MRZ input rather than a bad document.
+  }
+}
+```
+
+The three `bacKey` fields must match the MRZ exactly. They are not a formality —
+they derive the key that decrypts the chip.
+
+### Result
+
+```ts
+{
+  birthDate: string;          // YYYY-MM-DD
+  documentNo: string;
+  expiryDate: string;         // YYYY-MM-DD
+  firstName: string;
+  lastName: string;
+  gender: string;
+  nationality: string;
+  mrz: string;
+  placeOfBirth?: string;      // DG11, optional and often absent
+  identityNo?: string;
+  originalFacePhoto?: string; // base64 JPEG, only with includeImages
+  verification: {
+    passportCorrectlySigned: boolean;
+    documentSigningCertificateVerified: boolean;
+    passportDataNotTampered: boolean;
+    errors: string[];
+  };
+}
+```
+
+`originalFacePhoto` is always JPEG on both platforms, so it goes straight into an
+`<Image source={{ uri: 'data:image/jpeg;base64,' + photo }} />`. Chips usually
+store JPEG2000, which React Native cannot render; it is transcoded for you.
+
+### Error codes
+
+`error.code` is one of these, identically on both platforms:
+
+| Code | Cause |
+| --- | --- |
+| `INVALID_BAC_KEY` | `bacKey` failed validation in JS. No NFC session was started. |
+| `INVALID_MRZ_KEY` | The chip rejected the derived key. Check the MRZ values. |
+| `TAG_LOST` | The document moved out of range mid-read. |
+| `TIMEOUT` | No document presented, or the read overran. |
+| `USER_CANCELED` | iOS sheet dismissed, or `stopReading()` on Android. |
+| `NFC_DISABLED` | NFC switched off. Android only. |
+| `NFC_UNSUPPORTED` | No usable NFC hardware. |
+| `BUSY` | A read is already in flight. |
+| `PA_FAILED` | An explicitly supplied `masterListPath` could not be read. |
+| `READ_FAILED` | Anything else; read the message. |
+
+## API
+
+| Function | Notes |
+| --- | --- |
+| `readPassport(options)` | The main call. One at a time; a concurrent call rejects with `BUSY`. |
+| `stopReading()` | **Android only.** No-op on iOS — see below. |
+| `isNfcSupported()` | Both platforms. |
+| `isNfcEnabled()` | Android reads the adapter. iOS has no NFC toggle, so it mirrors `isNfcSupported()`. |
+| `openNfcSettings()` | Android opens the settings screen. Resolves `false` on iOS, which has none. |
+| `addTagDiscoveredListener(cb)` | **Android only.** Returns an inert subscription on iOS, so you need no platform branch. |
+| `addNfcStateChangedListener(cb)` | **Android only.** Same. |
+| `deriveBacCredentials`, `mrzCheckDigit`, `toMrzDate`, `fromMrzDate` | MRZ helpers, exported for testing and for building your own scan flows. |
+
+### Platform differences that are real, not oversights
+
+- **`stopReading()` does nothing on iOS.** The system NFC sheet owns
+  cancellation and has its own Cancel button (which yields `USER_CANCELED`).
+  `NFCPassportReader` keeps its `NFCTagReaderSession` private, so there is no way
+  to invalidate it from outside. Abandoning the Swift task instead would settle
+  your promise while leaving the sheet on screen — worse than a no-op.
+- **`timeoutMs` is Android-only**, for the same reason. iOS applies its own
+  session timeout, surfacing through the same `TIMEOUT` code.
+- **Tag-discovery and NFC-state events are Android-only.** iOS's sheet gives no
+  discovery callback, and NFC cannot be toggled.
+
+## Design notes
+
+**All MRZ logic lives in TypeScript.** Check-digit derivation, date validation
+and two-digit-year expansion happen once, in `src/mrz.ts`; the native layers
+receive already-normalised values. Keeping two native implementations in step is
+how the library this replaces ended up with divergent document-number padding,
+lenient date parsing that silently produced wrong keys, and a portrait field that
+held a different format on each platform.
+
+**Reads are serialised in JS.** Both platforms hold a single NFC session, so
+overlapping reads corrupt each other. Guarding once in JS means neither native
+side has to defend against it.
+
+**DG11 is optional**, as ICAO 9303 specifies. Names come from the MRZ in DG1 and
+are upgraded from DG11 when it is present.
+
+## Licensing
+
+MIT. The Android dependencies (jmrtd, scuba) are **LGPL** — see
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), which carries an action item
+to resolve before any public release.
+
+## Contributing
+
+```sh
+npm test         # MRZ logic, JS API, config plugin
+npm run lint
+npm run build
+```
+
+Native changes need a device. Read the same document on both platforms and diff
+the results field by field; specifically cover a passport **without DG11**, and
+confirm `verification` fails loudly against a master list that omits the issuing
+country's CSCA.

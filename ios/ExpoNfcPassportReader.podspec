@@ -3,7 +3,7 @@ require 'json'
 package = JSON.parse(File.read(File.join(__dir__, '..', 'package.json')))
 
 Pod::Spec.new do |s|
-  s.name           = 'NfcPassportReader'
+  s.name           = 'ExpoNfcPassportReader'
   s.version        = package['version']
   s.summary        = package['description']
   s.description    = package['description']
@@ -35,6 +35,6 @@ Pod::Spec.new do |s|
 
   # Bundled CSCA master list used for Passive Authentication.
   s.resource_bundles = {
-    'NfcPassportReaderAssets' => ['assets/**/*']
+    'ExpoNfcPassportReaderAssets' => ['assets/**/*']
   }
 end

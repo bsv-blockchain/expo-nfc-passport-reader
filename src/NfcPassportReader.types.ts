@@ -86,8 +86,13 @@ export type ReadPassportOptions = {
   includeImages?: boolean;
   /**
    * Abort with `TIMEOUT` if the read has not completed within this many
-   * milliseconds. Defaults to 60000. On iOS the system sheet also applies its
-   * own timeout.
+   * milliseconds. Defaults to 60000.
+   *
+   * **Android only.** iOS applies its own session timeout, which surfaces as
+   * `TIMEOUT` through the same error code. A deadline of our own cannot be
+   * honoured there: `NFCPassportReader` keeps its `NFCTagReaderSession`
+   * private, so abandoning the read would settle this promise while leaving the
+   * system sheet on screen.
    */
   timeoutMs?: number;
   /**
