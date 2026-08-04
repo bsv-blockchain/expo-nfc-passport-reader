@@ -27,6 +27,13 @@ export type ParsedMrz = {
   /** Which check digits failed. Empty when {@link valid} is true. */
   failedChecks: MrzCheckName[];
   /**
+   * Corrections applied to recover from OCR misreads, as
+   * `"field: before -> after"`. Each was accepted only because it made the
+   * field's check digit verify, so nothing here is a guess — but the list exists
+   * so repairs are visible rather than silent.
+   */
+  repairs: string[];
+  /**
    * Ready to hand to `readPassport({ bacKey })`. Populated even when
    * {@link valid} is false, so a caller may still attempt a read — but a failed
    * check almost always means the read will fail too.
@@ -46,6 +53,149 @@ export type ParsedMrz = {
   /** The normalised lines the fields were read from. */
   lines: string[];
 };
+
+/**
+ * Glyph groups OCR confuses in OCR-B.
+ *
+ * Each group is mutually substitutable; the digit comes first so numeric fields
+ * can be coerced towards it. These are the pairs that actually show up reading
+ * MRZ strips — not a general homoglyph table.
+ */
+const CONFUSION_GROUPS = [
+  ['0', 'O', 'D', 'Q', 'U'],
+  ['1', 'I', 'L', 'T'],
+  ['2', 'Z'],
+  ['4', 'A'],
+  ['5', 'S'],
+  ['6', 'G', 'C'],
+  ['7', 'T'],
+  ['8', 'B'],
+  ['9', 'G', 'Q'],
+] as const;
+
+/**
+ * Confusion pairs ranked by how often they actually occur, 1 being most likely.
+ *
+ * Ranking matters because a check digit is only one digit and the composite is
+ * only one more, so two different substitutions can both satisfy both — and they
+ * genuinely do: correcting `L8989O2C3` by `L->T` shifts the composite by +56 and
+ * by `O->0` shifts it by -24, which are congruent mod 10. Without a likelihood
+ * order, the arbitrary choice wins and produces a wrong document number.
+ *
+ * Any pair not listed falls back to {@link DEFAULT_RANK}.
+ */
+const CONFUSION_RANKS: Record<string, number> = {
+  '0O': 1,
+  '1I': 1,
+  '5S': 2,
+  '8B': 2,
+  '2Z': 2,
+  '6G': 3,
+  '0D': 4,
+  '0Q': 4,
+  '1L': 4,
+  '4A': 4,
+  '9G': 5,
+  '0U': 5,
+  '1T': 5,
+  '7T': 5,
+  '6C': 5,
+  '9Q': 5,
+};
+
+const DEFAULT_RANK = 6;
+
+function confusionRank(a: string, b: string): number {
+  return CONFUSION_RANKS[`${a}${b}`] ?? CONFUSION_RANKS[`${b}${a}`] ?? DEFAULT_RANK;
+}
+
+/** Which characters a field is allowed to contain. */
+type CharClass = 'numeric' | 'alphanumeric';
+
+/** Alternatives OCR might have meant, most plausible first. */
+function alternatives(character: string): string[] {
+  const result = new Set<string>();
+  for (const group of CONFUSION_GROUPS) {
+    if ((group as readonly string[]).includes(character)) {
+      for (const member of group) {
+        if (member !== character) {
+          result.add(member);
+        }
+      }
+    }
+  }
+  return [...result].sort((a, b) => confusionRank(character, a) - confusionRank(character, b));
+}
+
+/**
+ * Forces a field into its allowed character class.
+ *
+ * A letter in a date field is unambiguously a misread — dates are six digits —
+ * so mapping it to the digit it was confused with is safe and needs no guessing.
+ */
+function coerce(field: string, charClass: CharClass): string {
+  if (charClass !== 'numeric') {
+    return field;
+  }
+  return [...field]
+    .map((character) => {
+      if (character >= '0' && character <= '9') {
+        return character;
+      }
+      const group = CONFUSION_GROUPS.find((candidate) =>
+        (candidate as readonly string[]).includes(character)
+      );
+      // group[0] is the digit member.
+      return group ? group[0] : character;
+    })
+    .join('');
+}
+
+/**
+ * Repairs a field so it satisfies its check digit, if a single substitution can.
+ *
+ * The check digit is a strong constraint, so this corrects the common
+ * single-character misread instead of throwing the whole frame away. A repair is
+ * accepted **only** when the check digit then verifies — no value is ever
+ * invented, and a field needing two corrections is left alone and reported.
+ */
+function repairCandidates(field: string, expectedCheck: string, charClass: CharClass): string[] {
+  const checks = (candidate: string) => {
+    try {
+      return mrzCheckDigit(candidate) === expectedCheck;
+    } catch {
+      return false;
+    }
+  };
+
+  const coerced = coerce(field, charClass);
+  if (checks(coerced)) {
+    return [coerced];
+  }
+
+  // Every single-character substitution that satisfies the check digit. There is
+  // often more than one — a check digit is a single digit, so roughly one in ten
+  // wrong substitutions satisfies it by chance. Returning them all lets the
+  // caller disambiguate with the composite check digit instead of picking
+  // arbitrarily, which is how L8989O2C3 was "repaired" to T8989O2C3.
+  const scored: { candidate: string; rank: number }[] = [];
+  for (let index = 0; index < coerced.length; index++) {
+    const original = coerced[index]!;
+    for (const replacement of alternatives(original)) {
+      if (charClass === 'numeric' && (replacement < '0' || replacement > '9')) {
+        continue;
+      }
+      const candidate = coerced.slice(0, index) + replacement + coerced.slice(index + 1);
+      if (checks(candidate)) {
+        scored.push({ candidate, rank: confusionRank(original, replacement) });
+      }
+    }
+  }
+
+  // Most plausible misread first, so a caller taking the head gets the best
+  // available explanation rather than the leftmost one.
+  return scored.sort((a, b) => a.rank - b.rank).map((entry) => entry.candidate);
+}
 
 /** Line geometry per format: line count and exact line length. */
 const GEOMETRY: Record<MrzFormat, { lines: number; length: number }> = {
@@ -193,10 +343,50 @@ function parseTd2OrTd3(lines: string[], format: 'TD2' | 'TD3'): ParsedMrz {
   const expiryDate = second.slice(21, 27);
   const expiryDateCheck = second.slice(27, 28);
 
-  const documentNumber = strip(documentNumberField);
-  verify(documentNumberField, documentNumberCheck, 'documentNumber', failedChecks);
-  verify(birthDate, birthDateCheck, 'birthDate', failedChecks);
-  verify(expiryDate, expiryDateCheck, 'expiryDate', failedChecks);
+  // Repair the three BAC-relevant fields before checking them: a single glyph
+  // misread is recoverable, and the check digits prove the correction.
+  //
+  // Where a field's own check digit admits several candidates, the composite
+  // check digit — which spans all three fields — decides between them. Only if
+  // that still leaves it ambiguous is the field left alone and reported, because
+  // guessing at key material is worse than retrying the frame.
+  const repairs: string[] = [];
+  const chosen = chooseRepairs(
+    {
+      documentNumber: repairCandidates(documentNumberField, documentNumberCheck, 'alphanumeric'),
+      birthDate: repairCandidates(birthDate, birthDateCheck, 'numeric'),
+      expiryDate: repairCandidates(expiryDate, expiryDateCheck, 'numeric'),
+    },
+    { documentNumber: documentNumberField, birthDate, expiryDate },
+    (fields) => {
+      const rebuilt =
+        fields.documentNumber +
+        second.slice(9, 13) +
+        fields.birthDate +
+        second.slice(19, 21) +
+        fields.expiryDate +
+        second.slice(27);
+      const source =
+        format === 'TD3'
+          ? rebuilt.slice(0, 10) + rebuilt.slice(13, 20) + rebuilt.slice(21, 43)
+          : rebuilt.slice(0, 10) + rebuilt.slice(13, 20) + rebuilt.slice(21, 35);
+      try {
+        return mrzCheckDigit(source) === second.slice(GEOMETRY[format].length - 1);
+      } catch {
+        return false;
+      }
+    },
+    repairs
+  );
+
+  const documentNumberFixed = chosen.documentNumber;
+  const birthDateFixed = chosen.birthDate;
+  const expiryDateFixed = chosen.expiryDate;
+
+  const documentNumber = strip(documentNumberFixed);
+  verify(documentNumberFixed, documentNumberCheck, 'documentNumber', failedChecks);
+  verify(birthDateFixed, birthDateCheck, 'birthDate', failedChecks);
+  verify(expiryDateFixed, expiryDateCheck, 'expiryDate', failedChecks);
 
   // TD3 carries a 14-character personal number with its own check digit;
   // TD2's equivalent field is free-form optional data with no check digit.
@@ -217,6 +407,19 @@ function parseTd2OrTd3(lines: string[], format: 'TD2' | 'TD3'): ParsedMrz {
     compositeSource = second.slice(0, 10) + second.slice(13, 20) + second.slice(21, 35);
   }
 
+  // The composite spans the repaired fields, so check it against those.
+  const repairedSecond =
+    documentNumberFixed +
+    second.slice(9, 13) +
+    birthDateFixed +
+    second.slice(19, 21) +
+    expiryDateFixed +
+    second.slice(27);
+  compositeSource =
+    format === 'TD3'
+      ? repairedSecond.slice(0, 10) + repairedSecond.slice(13, 20) + repairedSecond.slice(21, 43)
+      : repairedSecond.slice(0, 10) + repairedSecond.slice(13, 20) + repairedSecond.slice(21, 35);
+
   const compositeCheck = second.slice(GEOMETRY[format].length - 1);
   verify(compositeSource, compositeCheck, 'composite', failedChecks);
 
@@ -226,7 +429,8 @@ function parseTd2OrTd3(lines: string[], format: 'TD2' | 'TD3'): ParsedMrz {
     format,
     valid: failedChecks.length === 0,
     failedChecks,
-    bacKey: toBacKey(documentNumber, birthDate, expiryDate),
+    repairs,
+    bacKey: toBacKey(documentNumber, birthDateFixed, expiryDateFixed),
     documentCode: strip(first.slice(0, 2)),
     issuingState: strip(first.slice(2, 5)),
     nationality,
@@ -236,6 +440,76 @@ function parseTd2OrTd3(lines: string[], format: 'TD2' | 'TD3'): ParsedMrz {
     ...(personalNumber !== undefined ? { personalNumber } : {}),
     lines,
   };
+}
+
+type RepairFields = { documentNumber: string; birthDate: string; expiryDate: string };
+
+/**
+ * Picks one repair per field, using the composite check digit to disambiguate.
+ *
+ * Prefers a combination that satisfies the composite. Failing that, falls back to
+ * fields whose own check digit admitted exactly one candidate — an ambiguous
+ * field keeps its original value and is reported as failing.
+ */
+function chooseRepairs(
+  candidates: Record<keyof RepairFields, string[]>,
+  original: RepairFields,
+  compositeHolds: (fields: RepairFields) => boolean,
+  repairs: string[]
+): RepairFields {
+  const options = (key: keyof RepairFields) =>
+    candidates[key].length > 0 ? candidates[key] : [original[key]];
+
+  for (const documentNumber of options('documentNumber')) {
+    for (const birthDate of options('birthDate')) {
+      for (const expiryDate of options('expiryDate')) {
+        const combination = { documentNumber, birthDate, expiryDate };
+        if (compositeHolds(combination)) {
+          record(combination, original, repairs);
+          return combination;
+        }
+      }
+    }
+  }
+
+  // No combination satisfies the composite — it may itself be misread. Accept
+  // only fields where the correction was unambiguous.
+  const settled: RepairFields = {
+    documentNumber:
+      candidates.documentNumber.length === 1
+        ? candidates.documentNumber[0]!
+        : original.documentNumber,
+    birthDate: candidates.birthDate.length === 1 ? candidates.birthDate[0]! : original.birthDate,
+    expiryDate:
+      candidates.expiryDate.length === 1 ? candidates.expiryDate[0]! : original.expiryDate,
+  };
+  record(settled, original, repairs);
+  return settled;
+}
+
+function record(chosen: RepairFields, original: RepairFields, repairs: string[]): void {
+  for (const key of Object.keys(chosen) as (keyof RepairFields)[]) {
+    if (chosen[key] !== original[key]) {
+      repairs.push(`${key}: ${original[key]} -> ${chosen[key]}`);
+    }
+  }
+}
+
+/** Repairs a single field where no composite is available to disambiguate. */
+function applyRepair(
+  field: string,
+  expectedCheck: string,
+  charClass: CharClass,
+  name: MrzCheckName,
+  repairs: string[]
+): string {
+  const candidates = repairCandidates(field, expectedCheck, charClass);
+  // Only an unambiguous correction is accepted here.
+  if (candidates.length !== 1 || candidates[0] === field) {
+    return candidates.length === 1 ? candidates[0]! : field;
+  }
+  repairs.push(`${name}: ${field} -> ${candidates[0]}`);
+  return candidates[0]!;
 }
 
 function parseTd1(lines: string[]): ParsedMrz {
@@ -249,30 +523,62 @@ function parseTd1(lines: string[]): ParsedMrz {
   // ICAO 9303-5: a document number over 9 characters keeps its first 9 in the
   // field, puts a filler in the check-digit position, and carries the remainder
   // plus the check digit for the whole number at the start of optional data 1.
+  const repairs: string[] = [];
   let documentNumber: string;
   if (documentNumberCheck === '<') {
     const terminated = optionalData1.split('<')[0] ?? '';
     const remainder = terminated.slice(0, -1);
     const fullCheck = terminated.slice(-1);
-    documentNumber = strip(documentNumberField) + remainder;
+    documentNumber = applyRepair(
+      strip(documentNumberField) + remainder,
+      fullCheck,
+      'alphanumeric',
+      'documentNumber',
+      repairs
+    );
     verify(documentNumber, fullCheck, 'documentNumber', failedChecks);
   } else {
-    documentNumber = strip(documentNumberField);
-    verify(documentNumberField, documentNumberCheck, 'documentNumber', failedChecks);
+    const fixed = applyRepair(
+      documentNumberField,
+      documentNumberCheck,
+      'alphanumeric',
+      'documentNumber',
+      repairs
+    );
+    documentNumber = strip(fixed);
+    verify(fixed, documentNumberCheck, 'documentNumber', failedChecks);
   }
 
-  const birthDate = second.slice(0, 6);
   const birthDateCheck = second.slice(6, 7);
   const sex = second.slice(7, 8);
-  const expiryDate = second.slice(8, 14);
   const expiryDateCheck = second.slice(14, 15);
   const nationality = strip(second.slice(15, 18));
+
+  const birthDate = applyRepair(
+    second.slice(0, 6),
+    birthDateCheck,
+    'numeric',
+    'birthDate',
+    repairs
+  );
+  const expiryDate = applyRepair(
+    second.slice(8, 14),
+    expiryDateCheck,
+    'numeric',
+    'expiryDate',
+    repairs
+  );
 
   verify(birthDate, birthDateCheck, 'birthDate', failedChecks);
   verify(expiryDate, expiryDateCheck, 'expiryDate', failedChecks);
 
   const compositeSource =
-    first.slice(5, 30) + second.slice(0, 7) + second.slice(8, 15) + second.slice(18, 29);
+    first.slice(5, 30) +
+    birthDate +
+    birthDateCheck +
+    expiryDate +
+    expiryDateCheck +
+    second.slice(18, 29);
   verify(compositeSource, second.slice(29, 30), 'composite', failedChecks);
 
   const { surname, givenNames } = parseName(third);
@@ -281,6 +587,7 @@ function parseTd1(lines: string[]): ParsedMrz {
     format: 'TD1',
     valid: failedChecks.length === 0,
     failedChecks,
+    repairs,
     bacKey: toBacKey(documentNumber, birthDate, expiryDate),
     documentCode: strip(first.slice(0, 2)),
     issuingState: strip(first.slice(2, 5)),

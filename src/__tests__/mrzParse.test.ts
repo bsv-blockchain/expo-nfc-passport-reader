@@ -78,16 +78,9 @@ describe('TD1 (ID card, 3x30)', () => {
 });
 
 describe('catching OCR errors before an NFC session', () => {
-  it('reports the document number check digit when a character is misread', () => {
-    // 8 misread as B in the document number — the classic OCR confusion.
-    const corrupted = TD3.replace('L898902C36', 'LB98902C36');
-    const mrz = parseMrz(corrupted);
-
-    expect(mrz.valid).toBe(false);
-    expect(mrz.failedChecks).toContain('documentNumber');
-  });
-
-  it('reports the birth date check digit', () => {
+  it('reports a misread that no single substitution can explain', () => {
+    // 2 -> 3 in the birth date. Those glyphs are not confusable in OCR-B, so
+    // this cannot be repaired and must be reported rather than guessed at.
     const corrupted = TD3.replace('7408122', '7408132');
     const mrz = parseMrz(corrupted);
 
@@ -96,8 +89,18 @@ describe('catching OCR errors before an NFC session', () => {
   });
 
   it('still returns a bacKey so the caller can choose to try anyway', () => {
+    const corrupted = TD3.replace('7408122F', '7408132F');
+    expect(parseMrz(corrupted).bacKey.birthDate).toBe('1974-08-13');
+  });
+
+  it('repairs a B-for-8 misread instead of discarding the frame', () => {
+    // B and 8 are the classic OCR-B confusion, and the check digit settles which
+    // was meant — so this is corrected rather than merely reported.
     const corrupted = TD3.replace('L898902C36', 'LB98902C36');
-    expect(parseMrz(corrupted).bacKey.documentNo).toBe('LB98902C3');
+    const mrz = parseMrz(corrupted);
+
+    expect(mrz.bacKey.documentNo).toBe('L898902C3');
+    expect(mrz.failedChecks).not.toContain('documentNumber');
   });
 });
 
@@ -152,22 +155,26 @@ describe('extended document numbers (TD1)', () => {
   // put filler in the check-digit position, and carry the remainder plus the
   // check digit for the whole number at the start of optional data 1.
   //
-  // Document number DOCNUM1234567 -> field "DOCNUM123", remainder "4567".
-  const line1 = 'I<UTODOCNUM123<4567' + '0' + '<<<<<<<<<<';
-  const extended = [line1, '7408122F1204159UTO<<<<<<<<<<<0', 'ERIKSSON<<ANNA<MARIA<<<<<<<<<<'].join(
-    '\n'
-  );
+  // DOCNUM1234567 -> field "DOCNUM123", remainder "4567", then the check digit
+  // for the whole number (2), then a filler.
+  const extended = [
+    'I<UTODOCNUM123<45672<<<<<<<<<<',
+    '7408122F1204159UTO<<<<<<<<<<<0',
+    'ERIKSSON<<ANNA<MARIA<<<<<<<<<<',
+  ].join('\n');
 
   it('reassembles the full document number from optional data', () => {
     const mrz = parseMrz(extended);
     expect(mrz.bacKey.documentNo).toBe('DOCNUM1234567');
   });
 
-  it('validates the reassembled number against its own check digit', () => {
-    const mrz = parseMrz(extended);
-    // The check digit embedded above is deliberately wrong, so this must be
-    // reported rather than silently accepted.
-    expect(mrz.failedChecks).toContain('documentNumber');
+  it('accepts the reassembled number when its check digit verifies', () => {
+    expect(parseMrz(extended).failedChecks).not.toContain('documentNumber');
+  });
+
+  it('reports a reassembled number whose check digit cannot be reconciled', () => {
+    const wrong = extended.replace('45672<', '45677<');
+    expect(parseMrz(wrong).failedChecks).toContain('documentNumber');
   });
 });
 
@@ -206,12 +213,13 @@ describe('findMrz — locating an MRZ in OCR output', () => {
   });
 
   it('returns a failing candidate rather than null, so the caller can re-scan', () => {
-    const corrupted = TD3.replace('L898902C36', 'LB98902C36');
+    // 2 -> 3 in the birth date: not a confusable glyph pair, so unrepairable.
+    const corrupted = TD3.replace('7408122F', '7408132F');
     const found = findMrz(`${ocrNoise}\n${corrupted}`);
 
     expect(found).not.toBeNull();
     expect(found!.valid).toBe(false);
-    expect(found!.failedChecks).toContain('documentNumber');
+    expect(found!.failedChecks).toContain('birthDate');
   });
 
   it('prefers the valid MRZ when the page also contains a misread copy', () => {
@@ -248,5 +256,61 @@ describe('findMrz — recovering from a partial scan', () => {
   it('still prefers a complete two-line read over a lone line 2', () => {
     const found = findMrz(`${TD3}\n${td3Line2}`);
     expect(found!.surname).toBe('ERIKSSON');
+  });
+});
+
+describe('check-digit guided OCR repair', () => {
+  // ML Kit reads OCR-B imperfectly and confuses a known set of glyph pairs.
+  // A field's check digit is a strong constraint, so a single-character misread
+  // can be corrected rather than merely reported.
+
+  it('repairs O misread for 0 in the document number', () => {
+    // L898902C3 -> LB98902C3 would be ambiguous; use a 0/O confusion instead.
+    const withZero = TD3.replace('L898902C36', 'L8989O2C36');
+    const mrz = parseMrz(withZero);
+
+    expect(mrz.bacKey.documentNo).toBe('L898902C3');
+    expect(mrz.valid).toBe(true);
+    expect(mrz.repairs.join(' ')).toMatch(/documentNumber/);
+  });
+
+  it('repairs letters that cannot occur in a date field', () => {
+    // 740812 -> 74O8I2: O for 0 and I for 1, both impossible in a date.
+    const withLetters = TD3.replace('7408122F', '74O8I22F');
+    const mrz = parseMrz(withLetters);
+
+    expect(mrz.bacKey.birthDate).toBe('1974-08-12');
+    expect(mrz.repairs.length).toBeGreaterThan(0);
+  });
+
+  it('repairs the expiry date', () => {
+    const withLetters = TD3.replace('1204159', 'I2O4159');
+    expect(parseMrz(withLetters).bacKey.expiryDate).toBe('2012-04-15');
+  });
+
+  it('only accepts a repair that satisfies the check digit', () => {
+    // Two characters wrong in a way no single substitution can fix.
+    const broken = TD3.replace('L898902C36', 'XY98902C36');
+    const mrz = parseMrz(broken);
+
+    expect(mrz.valid).toBe(false);
+    expect(mrz.failedChecks).toContain('documentNumber');
+    // Must not have invented a plausible-looking value.
+    expect(mrz.bacKey.documentNo).toBe('XY98902C3');
+  });
+
+  it('leaves a correct MRZ untouched and reports no repairs', () => {
+    const mrz = parseMrz(TD3);
+    expect(mrz.repairs).toEqual([]);
+    expect(mrz.valid).toBe(true);
+  });
+
+  it('lets findMrz recover a frame that would otherwise be discarded', () => {
+    const withZero = TD3.replace('L898902C36', 'L8989O2C36');
+    const found = findMrz(`SOME HEADING\n${withZero}`);
+
+    expect(found).not.toBeNull();
+    expect(found!.valid).toBe(true);
+    expect(found!.bacKey.documentNo).toBe('L898902C3');
   });
 });

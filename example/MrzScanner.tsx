@@ -14,17 +14,18 @@ import { ActivityIndicator, Button, Pressable, StyleSheet, Text, View } from 're
  * which become distractor candidates. Half the frame is a generous margin for
  * imperfect alignment while still roughly halving the pixels.
  */
-const MRZ_BAND_FRACTION = 0.5;
+const MRZ_BAND_FRACTION = 0.4;
 
 /**
  * Capture width we aim for, in pixels.
  *
- * A TD3 MRZ is 44 characters across the page. At 1600px, with the page filling
- * the frame, that is roughly 36px per character — comfortably legible for OCR-B.
- * Capturing at full sensor resolution instead costs hundreds of milliseconds per
- * frame in JPEG encoding and disk I/O for pixels that are then thrown away.
+ * A TD3 MRZ is 44 characters across the page, so this works out at roughly 60px
+ * per character with the page filling the frame. 1600px was tried first and made
+ * frames fast but recognition unreliable: ~36px per character is on the edge of
+ * what ML Kit reads dependably in OCR-B. Since only the cropped band is sent to
+ * OCR, the extra capture resolution costs encoding time but not recognition time.
  */
-const TARGET_CAPTURE_WIDTH = 1600;
+const TARGET_CAPTURE_WIDTH = 2600;
 
 /**
  * Picks the smallest offered capture size that is still wide enough.
@@ -159,6 +160,11 @@ export function MrzScanner({
         return false;
       }
 
+      if (mrz.repairs.length > 0) {
+        // Visible, not silent: these were accepted only because the check digits
+        // verified afterwards, but they are still corrections to what was read.
+        setMessage(`Read with ${mrz.repairs.length} correction(s): ${mrz.repairs.join('; ')}`);
+      }
       onFound(mrz);
       return true;
     } finally {
