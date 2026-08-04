@@ -38,17 +38,42 @@ containing every CSCA certificate concatenated.** iOS hands it to OpenSSL's
 `X509_LOOKUP_file`; Android parses it with `CertificateFactory` into
 `TrustAnchor`s.
 
-From an ICAO `.ml` file:
+### From an ICAO `.ml` file
+
+Verified against `ICAO_ML_20260721154956.ml` (July 2026): 581 certificates,
+91 countries.
 
 ```sh
-# Unwrap the CMS SignedData to get the CscaMasterList content
-openssl cms -verify -noverify -inform DER -in icao-masterlist.ml \
+# 1. Unwrap the CMS SignedData. The encapsulated content type is
+#    2.23.136.1.1.2 (id-icao-cscaMasterList).
+#    -noverify skips validating the ICAO signer certificate, which is about
+#    trusting the list's own signature, not the CSCAs inside it.
+openssl cms -verify -noverify -inform DER -in ICAO_ML_*.ml \
   -out masterlist-content.der -outform DER
 
-# Extract the certificate set. The content is an ASN.1 SET OF Certificate, so
-# split it and convert each entry; extract-certs.py does both steps.
+# 2. Extract the certificate set. The content is
+#    SEQUENCE { INTEGER version, SET OF Certificate }.
 python3 scripts/extract-certs.py masterlist-content.der > masterList.pem
 ```
+
+Then sanity check — every block must parse, and the country list should look
+plausible:
+
+```sh
+grep -c 'BEGIN CERTIFICATE' masterList.pem      # 581 for the July 2026 list
+
+openssl crl2pkcs7 -nocrl -certfile masterList.pem \
+  | openssl pkcs7 -print_certs -noout > subjects.txt
+grep -c '^subject=' subjects.txt                 # must equal the count above
+grep -oE 'C ?= ?[A-Z]{2}' subjects.txt | sed 's/C *= *//' | sort -u | tr '\n' ' '
+```
+
+If the second count is lower than the first, some blocks are malformed and the
+extraction went wrong — do not ship the result.
+
+**Check the countries you actually accept are present.** A missing CSCA produces
+`passportCorrectlySigned: false` on a genuine document, which reads like a bug in
+the reader rather than a gap in the list.
 
 From a directory of individual DER or PEM certificates:
 

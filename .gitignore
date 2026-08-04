@@ -65,3 +65,11 @@ build/
 # Generated native projects (expo prebuild)
 example/ios/
 example/android/
+
+# CSCA master list, derived from the ICAO PKD.
+#
+# Deliberately NOT committed: PKD access is granted under an agreement that
+# restricts redistribution, so shipping it in a public repo is a licensing
+# decision, not a convenience. Build it locally with scripts/build-master-list.md.
+ios/assets/masterList.pem
+android/src/main/assets/masterList.pem
