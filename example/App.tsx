@@ -1,5 +1,7 @@
 import {
+  addNfcStateChangedListener,
   addTagDiscoveredListener,
+  deriveBacCredentials,
   isNfcEnabled,
   isNfcSupported,
   openNfcSettings,
@@ -7,7 +9,7 @@ import {
   stopReading,
   type PassportResult,
 } from 'expo-nfc-passport-reader';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Button,
@@ -16,136 +18,274 @@ import {
   SafeAreaView,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 
+/**
+ * Test harness for expo-nfc-passport-reader.
+ *
+ * Exercises every public API on one screen. Needs a physical device — there is
+ * no NFC on simulators or emulators — and a development build, since this module
+ * cannot run in Expo Go.
+ *
+ * MRZ values are held in component state only and never persisted. Writing them
+ * to disk is a real privacy defect, not a convenience: they are the key that
+ * decrypts the chip.
+ */
 export default function App() {
   const [documentNo, setDocumentNo] = useState('');
   const [birthDate, setBirthDate] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
+  const [includePhoto, setIncludePhoto] = useState(true);
 
-  const [status, setStatus] = useState('Enter the MRZ values from the document.');
+  const [supported, setSupported] = useState<boolean | null>(null);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+
   const [reading, setReading] = useState(false);
+  const [status, setStatus] = useState('Enter the MRZ values printed on the document.');
+  const [derived, setDerived] = useState<string | null>(null);
   const [result, setResult] = useState<PassportResult | null>(null);
+  const [showRaw, setShowRaw] = useState(false);
+  const [events, setEvents] = useState<string[]>([]);
+
+  const logEvent = useCallback((message: string) => {
+    setEvents((previous) => [message, ...previous].slice(0, 6));
+  }, []);
+
+  const refreshCapabilities = useCallback(async () => {
+    setSupported(await isNfcSupported());
+    setEnabled(await isNfcEnabled());
+  }, []);
 
   useEffect(() => {
-    // Android only; returns an inert subscription on iOS.
-    const subscription = addTagDiscoveredListener(() => setStatus('Tag found — hold still…'));
-    return () => subscription.remove();
-  }, []);
+    refreshCapabilities();
+
+    // Both are Android-only and return inert subscriptions on iOS, so there is
+    // no platform branch to write here.
+    const onTag = addTagDiscoveredListener(() => logEvent('onTagDiscovered'));
+    const onState = addNfcStateChangedListener(({ state }) => {
+      logEvent(`onNfcStateChanged: ${state}`);
+      setEnabled(state === 'on');
+    });
+
+    return () => {
+      onTag.remove();
+      onState.remove();
+    };
+  }, [logEvent, refreshCapabilities]);
+
+  /** Validates the MRZ input and shows the derived key without any NFC. */
+  const onDerive = () => {
+    setResult(null);
+    try {
+      const credentials = deriveBacCredentials({ documentNo, birthDate, expiryDate });
+      setDerived(credentials.mrzKey);
+      setStatus('MRZ input is valid.');
+    } catch (error) {
+      setDerived(null);
+      setStatus(`Invalid MRZ input: ${(error as Error).message}`);
+    }
+  };
 
   const onRead = async () => {
     setResult(null);
-
-    if (!(await isNfcSupported())) {
-      setStatus('This device has no usable NFC hardware.');
-      return;
-    }
-    if (!(await isNfcEnabled())) {
-      setStatus('NFC is switched off.');
-      await openNfcSettings();
-      return;
-    }
-
+    setDerived(null);
+    setEvents([]);
     setReading(true);
     setStatus(
-      Platform.OS === 'android' ? 'Hold the document to the phone…' : 'Follow the system prompt…'
+      Platform.OS === 'android'
+        ? 'Hold the document against the back of the phone…'
+        : 'Follow the system prompt…'
     );
 
     try {
       const passport = await readPassport({
         bacKey: { documentNo, birthDate, expiryDate },
-        includeImages: true,
+        includeImages: includePhoto,
       });
       setResult(passport);
-      setStatus('Read complete.');
+      setStatus('Read complete. Check the verdict below.');
     } catch (error) {
+      // `code` is stable across platforms; see NfcPassportReaderErrorCode.
       const { code, message } = error as { code?: string; message?: string };
-      setStatus(`Failed (${code ?? 'unknown'}): ${message ?? String(error)}`);
+      setStatus(`${code ?? 'ERROR'} — ${message ?? String(error)}`);
     } finally {
       setReading(false);
+      refreshCapabilities();
     }
   };
 
+  const canRead = documentNo.length > 0 && birthDate.length > 0 && expiryDate.length > 0;
+
   return (
     <SafeAreaView style={styles.screen}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>NFC Passport Reader</Text>
 
-        <Field label="Document number" value={documentNo} onChange={setDocumentNo} placeholder="L898902C3" />
-        <Field label="Date of birth" value={birthDate} onChange={setBirthDate} placeholder="1974-08-12" />
-        <Field label="Expiry date" value={expiryDate} onChange={setExpiryDate} placeholder="2012-04-15" />
+        <Section title="Device">
+          <Row label="NFC hardware" value={tristate(supported)} />
+          <Row label="NFC enabled" value={tristate(enabled)} />
+          <View style={styles.buttonRow}>
+            <Button title="Refresh" onPress={refreshCapabilities} />
+            {/* Resolves false on iOS, which has no NFC settings screen. */}
+            <Button title="Open NFC settings" onPress={() => openNfcSettings()} />
+          </View>
+        </Section>
 
-        <View style={styles.actions}>
-          <Button title={reading ? 'Reading…' : 'Read document'} onPress={onRead} disabled={reading} />
-          {reading && Platform.OS === 'android' && <Button title="Cancel" onPress={stopReading} />}
-        </View>
+        <Section title="MRZ">
+          <Field label="Document number" value={documentNo} onChange={setDocumentNo} hint="L898902C3" />
+          <Field label="Date of birth" value={birthDate} onChange={setBirthDate} hint="1974-08-12" />
+          <Field label="Expiry date" value={expiryDate} onChange={setExpiryDate} hint="2012-04-15" />
 
-        {reading && <ActivityIndicator style={styles.spinner} />}
+          <View style={styles.switchRow}>
+            <Text style={styles.label}>Include portrait (DG2)</Text>
+            <Switch value={includePhoto} onValueChange={setIncludePhoto} />
+          </View>
+
+          <View style={styles.buttonRow}>
+            <Button title="Validate only" onPress={onDerive} disabled={!canRead || reading} />
+            <Button
+              title={reading ? 'Reading…' : 'Read document'}
+              onPress={onRead}
+              disabled={!canRead || reading}
+            />
+            {/* Android only: on iOS the system sheet owns cancellation. */}
+            {reading && Platform.OS === 'android' ? (
+              <Button title="Cancel" onPress={stopReading} color="#b00" />
+            ) : null}
+          </View>
+        </Section>
+
+        {reading ? <ActivityIndicator style={styles.spinner} /> : null}
         <Text style={styles.status}>{status}</Text>
 
-        {result && <Result result={result} />}
+        {derived ? (
+          <Section title="Derived BAC key">
+            <Text style={styles.mono}>{derived}</Text>
+          </Section>
+        ) : null}
+
+        {events.length > 0 ? (
+          <Section title="Events (Android only)">
+            {events.map((event, index) => (
+              <Text key={`${event}-${index}`} style={styles.mono}>
+                {event}
+              </Text>
+            ))}
+          </Section>
+        ) : null}
+
+        {result ? (
+          <>
+            <Verdict result={result} />
+
+            <Section title="Document">
+              <Row label="Name" value={`${result.firstName} ${result.lastName}`.trim()} />
+              <Row label="Document no." value={result.documentNo} />
+              <Row label="Nationality" value={result.nationality} />
+              <Row label="Date of birth" value={result.birthDate} />
+              <Row label="Expires" value={result.expiryDate} />
+              <Row label="Gender" value={result.gender} />
+              <Row label="Place of birth" value={result.placeOfBirth ?? '— (DG11 absent)'} />
+              <Row label="Identity no." value={result.identityNo ?? '—'} />
+            </Section>
+
+            <Section title="Portrait">
+              {result.originalFacePhoto ? (
+                // Always JPEG on both platforms, so it drops straight into <Image>.
+                <Image
+                  style={styles.photo}
+                  source={{ uri: `data:image/jpeg;base64,${result.originalFacePhoto}` }}
+                />
+              ) : (
+                <Text style={styles.muted}>
+                  {includePhoto ? 'No portrait returned.' : 'Not requested.'}
+                </Text>
+              )}
+            </Section>
+
+            <Section title="Raw result">
+              <Button
+                title={showRaw ? 'Hide JSON' : 'Show JSON'}
+                onPress={() => setShowRaw((value) => !value)}
+              />
+              {showRaw ? (
+                <Text style={styles.mono} selectable>
+                  {JSON.stringify(
+                    // The portrait is huge; show its size instead of the bytes.
+                    {
+                      ...result,
+                      originalFacePhoto: result.originalFacePhoto
+                        ? `<${result.originalFacePhoto.length} base64 chars>`
+                        : undefined,
+                    },
+                    null,
+                    2
+                  )}
+                </Text>
+              ) : null}
+            </Section>
+          </>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
 }
 
-function Result({ result }: { result: PassportResult }) {
+/**
+ * The headline. A read that succeeded is not the same as a document that is
+ * genuine, so the verdict goes above the data, not below it.
+ */
+function Verdict({ result }: { result: PassportResult }) {
   const { verification } = result;
 
   return (
-    <View style={styles.result}>
-      {/* The headline is the verdict, not the name — a read that succeeded is
-          not the same as a document that is genuine. */}
-      <Text style={[styles.verdict, verification.passportCorrectlySigned ? styles.ok : styles.warn]}>
+    <Section title="Verification">
+      <Text
+        style={[styles.verdict, verification.passportCorrectlySigned ? styles.ok : styles.warn]}>
         {verification.passportCorrectlySigned
           ? 'Issuer verified against a trusted CSCA'
           : 'Issuer NOT established'}
       </Text>
 
-      <Row label="SOD signature" value={yesNo(verification.documentSigningCertificateVerified)} />
-      <Row label="Data untampered" value={yesNo(verification.passportDataNotTampered)} />
+      <Row label="SOD signature valid" value={yesNo(verification.documentSigningCertificateVerified)} />
+      <Row label="Data groups untampered" value={yesNo(verification.passportDataNotTampered)} />
+      <Row label="Chains to trusted CSCA" value={yesNo(verification.passportCorrectlySigned)} />
+
       {verification.errors.map((error, index) => (
         <Text key={index} style={styles.error}>
           • {error}
         </Text>
       ))}
-
-      <View style={styles.divider} />
-
-      <Row label="Name" value={`${result.firstName} ${result.lastName}`.trim()} />
-      <Row label="Document" value={result.documentNo} />
-      <Row label="Nationality" value={result.nationality} />
-      <Row label="Born" value={result.birthDate} />
-      <Row label="Expires" value={result.expiryDate} />
-      <Row label="Gender" value={result.gender} />
-      {result.placeOfBirth ? <Row label="Place of birth" value={result.placeOfBirth} /> : null}
-      {result.identityNo ? <Row label="Identity no." value={result.identityNo} /> : null}
-
-      {result.originalFacePhoto ? (
-        <Image
-          style={styles.photo}
-          source={{ uri: `data:image/jpeg;base64,${result.originalFacePhoto}` }}
-        />
-      ) : null}
-    </View>
+    </Section>
   );
 }
 
 const yesNo = (value: boolean) => (value ? 'yes' : 'no');
+const tristate = (value: boolean | null) => (value === null ? '…' : yesNo(value));
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <View style={styles.section}>
+      <Text style={styles.sectionTitle}>{title}</Text>
+      {children}
+    </View>
+  );
+}
 
 function Field({
   label,
   value,
   onChange,
-  placeholder,
+  hint,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
-  placeholder: string;
+  hint: string;
 }) {
   return (
     <View style={styles.field}>
@@ -154,9 +294,10 @@ function Field({
         style={styles.input}
         value={value}
         onChangeText={onChange}
-        placeholder={placeholder}
+        placeholder={hint}
         autoCapitalize="characters"
         autoCorrect={false}
+        spellCheck={false}
       />
     </View>
   );
@@ -173,22 +314,40 @@ function Row({ label, value }: { label: string; value: string }) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#fff' },
-  content: { padding: 20, gap: 12 },
-  title: { fontSize: 22, fontWeight: '600', marginBottom: 8 },
+  content: { padding: 20, paddingBottom: 60, gap: 16 },
+  title: { fontSize: 22, fontWeight: '600' },
+  section: { gap: 6 },
+  sectionTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#666',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
   field: { gap: 4 },
   label: { fontSize: 13, color: '#555' },
   input: { borderWidth: 1, borderColor: '#ccc', borderRadius: 6, padding: 10, fontSize: 16 },
-  actions: { flexDirection: 'row', gap: 12, marginTop: 8 },
-  spinner: { marginTop: 12 },
-  status: { marginTop: 8, color: '#333' },
-  result: { marginTop: 20, gap: 4 },
-  verdict: { fontSize: 15, fontWeight: '600', marginBottom: 8 },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 4,
+  },
+  buttonRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 4 },
+  spinner: { marginVertical: 4 },
+  status: { color: '#333' },
+  verdict: { fontSize: 15, fontWeight: '600', marginBottom: 4 },
   ok: { color: '#1a7f37' },
   warn: { color: '#b35900' },
   error: { color: '#b35900', fontSize: 12 },
-  divider: { height: 1, backgroundColor: '#eee', marginVertical: 12 },
+  muted: { color: '#888' },
   row: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
-  rowLabel: { color: '#555' },
+  rowLabel: { color: '#555', flexShrink: 0 },
   rowValue: { fontWeight: '500', flexShrink: 1, textAlign: 'right' },
-  photo: { width: 120, height: 150, marginTop: 16, borderRadius: 6, resizeMode: 'cover' },
+  mono: {
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    fontSize: 11,
+    color: '#333',
+  },
+  photo: { width: 120, height: 150, borderRadius: 6, resizeMode: 'cover' },
 });
