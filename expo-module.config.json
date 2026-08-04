@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["NfcPassportReaderModule"]
+  },
+  "android": {
+    "modules": ["org.bsvblockchain.nfcpassportreader.NfcPassportReaderModule"]
+  }
+}
