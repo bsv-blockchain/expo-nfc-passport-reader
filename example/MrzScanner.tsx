@@ -131,13 +131,23 @@ export function MrzScanner({
 
   return (
     <View style={styles.fill}>
-      <CameraView
-        ref={camera}
-        style={styles.fill}
-        facing="back"
-        autofocus="on"
-        onCameraReady={() => setReady(true)}>
-        <View style={styles.overlay}>
+      <View style={styles.cameraArea}>
+        {/*
+          The camera fills this area and the overlay sits on top as a sibling,
+          not a child. Rendering the guides inside CameraView made them vanish
+          the moment the first capture fired.
+        */}
+        <CameraView
+          ref={camera}
+          style={StyleSheet.absoluteFill}
+          facing="back"
+          autofocus="on"
+          // Without this the preview flashes on every frame of the scan loop.
+          animateShutter={false}
+          onCameraReady={() => setReady(true)}
+        />
+
+        <View style={[StyleSheet.absoluteFill, styles.overlay]} pointerEvents="none">
           {/*
             Outer frame is the whole data page; the inner strip shows where the
             MRZ should land. This deliberately guides *alignment* rather than
@@ -164,7 +174,7 @@ export function MrzScanner({
             </Text>
           </View>
         </View>
-      </CameraView>
+      </View>
 
       <View style={styles.controls}>
         <Text style={styles.tip}>
@@ -181,9 +191,10 @@ export function MrzScanner({
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: '#000' },
+  cameraArea: { flex: 1, position: 'relative', overflow: 'hidden' },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   centeredText: { textAlign: 'center' },
-  overlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16, gap: 14 },
+  overlay: { alignItems: 'center', justifyContent: 'center', padding: 16, gap: 14 },
   pageGuide: {
     width: '94%',
     // A passport data page is roughly 125x88mm — about 1.42:1.
