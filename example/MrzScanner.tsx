@@ -16,67 +16,53 @@ import {
 } from 'react-native';
 
 /**
- * Fraction of the frame height, measured from the bottom, that is sent to OCR.
- *
- * The MRZ sits in the bottom fifth of a data page, so scanning the whole frame
- * wastes most of the work and — worse — feeds ML Kit the printed name and labels,
- * which become distractor candidates. Half the frame is a generous margin for
- * imperfect alignment while still roughly halving the pixels.
+ * Geometry of the on-screen guide. Used for layout *and* read back by measurement
+ * for the crop, so the two cannot drift apart.
  */
-const MRZ_BAND_FRACTION = 0.4;
-
-/**
- * Where the on-screen guide places the MRZ, as fractions of the frame.
- *
- * The overlay draws a page-shaped frame at {@link GUIDE_WIDTH_FRACTION} of the
- * width, centred, with the MRZ strip across the bottom fifth of it. Cropping to
- * those coordinates rather than a blind "bottom 40%" hands OCR only the strip the
- * user has actually aligned, which both cuts pixels and removes the printed page
- * text that competes as a candidate.
- *
- * Values are generous relative to the drawn guide, since the preview and the
- * capture do not necessarily share an aspect ratio and users align imperfectly.
- */
-const GUIDE_WIDTH_FRACTION = 0.94;
+const GUIDE_WIDTH_PERCENT = '94%';
+/** A passport data page is about 125x88mm. */
 const GUIDE_ASPECT = 1.42;
-/** Fraction of the page guide's height, from its bottom, that holds the MRZ. */
-const GUIDE_MRZ_FRACTION = 0.32;
+/** Share of the page guide's height taken by the MRZ strip. */
+const GUIDE_MRZ_PERCENT = '20%';
 
 type Rect = { originX: number; originY: number; width: number; height: number };
+type Box = { x: number; y: number; width: number; height: number };
+
+/** Fractions of the preview a region occupies, so it can be applied to any image size. */
+type Fractions = { left: number; top: number; right: number; bottom: number };
 
 /**
- * Maps the on-screen guide onto the captured image.
+ * Converts a measured on-screen box into fractions of the preview.
  *
- * Falls back to a plain bottom-band crop when the geometry does not make sense
- * for the captured aspect ratio, so a surprising camera cannot break scanning.
+ * Measuring beats deriving. An earlier version computed the guide's size from
+ * assumed constants against the raw image dimensions, which put the crop in the
+ * wrong place entirely — the document had to be held outside the guide before
+ * anything scanned. Layout is the authority on where the guide actually is.
  */
-function mrzCropRect(imageWidth: number, imageHeight: number): Rect {
-  const guideWidth = imageWidth * GUIDE_WIDTH_FRACTION;
-  const guideHeight = guideWidth / GUIDE_ASPECT;
-
-  if (guideHeight >= imageHeight) {
-    // The page guide is taller than the frame; crop the bottom band instead.
-    const height = Math.round(imageHeight * MRZ_BAND_FRACTION);
-    return { originX: 0, originY: imageHeight - height, width: imageWidth, height };
+function toFractions(band: Box, area: Box, padding = 0.25): Fractions | null {
+  if (area.width <= 0 || area.height <= 0 || band.width <= 0 || band.height <= 0) {
+    return null;
   }
-
-  // The guide is centred vertically, so its bottom edge sits here.
-  const guideBottom = (imageHeight + guideHeight) / 2;
-  const bandHeight = guideHeight * GUIDE_MRZ_FRACTION;
-  // A little padding above and below, clamped into the frame.
-  const padding = bandHeight * 0.25;
-  const originY = Math.max(0, Math.round(guideBottom - bandHeight - padding));
-  const height = Math.min(
-    Math.round(bandHeight + padding * 2),
-    Math.max(1, imageHeight - originY)
-  );
-
+  const padY = band.height * padding;
   return {
-    originX: Math.round((imageWidth - guideWidth) / 2),
-    originY,
-    width: Math.round(guideWidth),
-    height,
+    left: Math.max(0, band.x / area.width),
+    right: Math.min(1, (band.x + band.width) / area.width),
+    top: Math.max(0, (band.y - padY) / area.height),
+    bottom: Math.min(1, (band.y + band.height + padY) / area.height),
   };
+}
+
+/** Applies preview fractions to a captured image. */
+function toCropRect(fractions: Fractions, imageWidth: number, imageHeight: number): Rect | null {
+  const originX = Math.round(fractions.left * imageWidth);
+  const originY = Math.round(fractions.top * imageHeight);
+  const width = Math.round((fractions.right - fractions.left) * imageWidth);
+  const height = Math.round((fractions.bottom - fractions.top) * imageHeight);
+
+  if (width < 32 || height < 16 || originX + width > imageWidth || originY + height > imageHeight) {
+    return null;
+  }
+  return { originX, originY, width, height };
 }
 
 /**
@@ -159,6 +145,29 @@ export function MrzScanner({
   /** Last cropped frame, shown so it is clear what OCR was given. */
   const [preview, setPreview] = useState<string | null>(null);
   const [recognisedText, setRecognisedText] = useState<string>('');
+  /** Preview aspect, taken from the first real capture so it matches exactly. */
+  const [captureAspect, setCaptureAspect] = useState<number | null>(null);
+
+  // Measured layout, used to map the guide onto the captured image. Held in refs
+  // because the capture loop reads them without needing to re-render.
+  const areaBox = useRef<Box | null>(null);
+  const guideBox = useRef<Box | null>(null);
+  const bandBox = useRef<Box | null>(null);
+
+  /** Fractions of the preview covered by the MRZ band, or null if unmeasured. */
+  const bandFractions = useCallback((): Fractions | null => {
+    const area = areaBox.current;
+    const guide = guideBox.current;
+    const band = bandBox.current;
+    if (!area || !guide || !band) {
+      return null;
+    }
+    // The band is laid out inside the guide, so its offset is relative to it.
+    return toFractions(
+      { x: guide.x + band.x, y: guide.y + band.y, width: band.width, height: band.height },
+      area
+    );
+  }, []);
   const [message, setMessage] = useState('Hold the whole data page in view, about 20cm away.');
 
   useEffect(() => {
@@ -188,30 +197,40 @@ export function MrzScanner({
         return false;
       }
 
-      // Crop to exactly the strip the on-screen guide marks out, rather than a
-      // blind bottom band: fewer pixels and none of the printed page text that
-      // would otherwise compete as an MRZ candidate.
-      const rect = mrzCropRect(photo.width, photo.height);
-      const context = ImageManipulator.manipulate(photo.uri);
-      context.crop(rect);
-      const rendered = await context.renderAsync();
-      const cropped = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.7 });
-      croppedUri = cropped.uri;
+      // Crop to the strip the guide actually occupies, derived from measured
+      // layout rather than assumed constants. If anything is unmeasured or the
+      // rect does not fit, OCR the whole frame — findMrz locates the rows anyway,
+      // so a bad crop must never be preferred over no crop.
+      const fractions = bandFractions();
+      const rect = fractions ? toCropRect(fractions, photo.width, photo.height) : null;
 
-      const recognised = await TextRecognition.recognize(cropped.uri);
+      let ocrUri = photo.uri;
+      if (rect) {
+        const context = ImageManipulator.manipulate(photo.uri);
+        context.crop(rect);
+        const rendered = await context.renderAsync();
+        const cropped = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.7 });
+        croppedUri = cropped.uri;
+        ocrUri = cropped.uri;
+      }
+
+      const recognised = await TextRecognition.recognize(ocrUri);
       const mrz = findMrz(recognised.text);
       const elapsed = Date.now() - started;
 
       if (active.current) {
-        // Keep the crop on screen so it is obvious what OCR actually saw — the
-        // fastest way to tell a framing problem from a recognition problem.
-        setPreview((previous) => {
-          discard(previous ?? undefined);
-          return cropped.uri;
-        });
+        // Show exactly the image OCR was given, so the preview can never diverge
+        // from what was recognised. This is what surfaced the bad crop.
+        if (croppedUri) {
+          const shown = croppedUri;
+          setPreview((previous) => {
+            discard(previous ?? undefined);
+            return shown;
+          });
+          // Owned by the preview now; must not be deleted in the finally block.
+          croppedUri = undefined;
+        }
         setRecognisedText(recognised.text.trim());
-        // Handed to the preview, so it must not be deleted in the finally block.
-        croppedUri = undefined;
       }
 
       if (!active.current) {
@@ -221,6 +240,7 @@ export function MrzScanner({
       // Confirms the requested pictureSize actually took effect; a device that
       // ignores it will show its full sensor resolution here.
       setCaptureInfo(`${photo.width}x${photo.height}`);
+      setCaptureAspect(photo.width / photo.height);
 
       if (!mrz) {
         setMessage('No MRZ rows found yet. Flatten the page and avoid glare.');
@@ -302,7 +322,17 @@ export function MrzScanner({
 
   return (
     <View style={styles.fill}>
-      <View style={styles.cameraArea}>
+      {/*
+        Fixed to the capture aspect ratio (3:4 portrait) rather than flex:1.
+        Filling a taller view made the preview a centre-crop of the sensor frame,
+        so on-screen coordinates did not correspond to image coordinates and the
+        guide could not be mapped onto the capture at all.
+      */}
+      <View
+        style={[styles.cameraArea, captureAspect ? { aspectRatio: captureAspect } : null]}
+        onLayout={({ nativeEvent }) => {
+          areaBox.current = nativeEvent.layout;
+        }}>
         {/*
           The camera fills this area and the overlay sits on top as a sibling,
           not a child. Rendering the guides inside CameraView made them vanish
@@ -336,8 +366,16 @@ export function MrzScanner({
             asking the user to move closer — framing the strip alone pushes the
             document inside the lens's minimum focus distance.
           */}
-          <View style={styles.pageGuide}>
-            <View style={styles.mrzBand}>
+          <View
+            style={styles.pageGuide}
+            onLayout={({ nativeEvent }) => {
+              guideBox.current = nativeEvent.layout;
+            }}>
+            <View
+              style={styles.mrzBand}
+              onLayout={({ nativeEvent }) => {
+                bandBox.current = nativeEvent.layout;
+              }}>
               <Text style={styles.bandLabel}>line up the two code rows here</Text>
             </View>
           </View>
@@ -389,14 +427,22 @@ export function MrzScanner({
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: '#000' },
-  cameraArea: { flex: 1, position: 'relative', overflow: 'hidden' },
+  cameraArea: {
+    // Aspect ratio is set at runtime from the first capture, so the preview shows
+    // the whole captured frame and screen coordinates map onto image coordinates.
+    // 3:4 is the starting guess for a portrait 4:3 sensor.
+    width: '100%',
+    aspectRatio: 3 / 4,
+    position: 'relative',
+    overflow: 'hidden',
+    alignSelf: 'center',
+  },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   centeredText: { textAlign: 'center' },
   overlay: { alignItems: 'center', justifyContent: 'center', padding: 16, gap: 14 },
   pageGuide: {
-    width: '94%',
-    // A passport data page is roughly 125x88mm — about 1.42:1.
-    aspectRatio: 1.42,
+    width: GUIDE_WIDTH_PERCENT,
+    aspectRatio: GUIDE_ASPECT,
     borderWidth: 2,
     borderColor: 'rgba(255,255,255,0.85)',
     borderRadius: 8,
@@ -404,7 +450,7 @@ const styles = StyleSheet.create({
   },
   mrzBand: {
     // The MRZ occupies roughly the bottom fifth of a TD3 data page.
-    height: '20%',
+    height: GUIDE_MRZ_PERCENT,
     margin: 6,
     borderWidth: 1.5,
     borderStyle: 'dashed',
