@@ -81,6 +81,32 @@ export default function App() {
     };
   }, [logEvent, refreshCapabilities]);
 
+  /** Clears everything back to a fresh state, for testing repeatedly. */
+  const onReset = useCallback(() => {
+    setDocumentNo('');
+    setBirthDate('');
+    setExpiryDate('');
+    setResult(null);
+    setDerived(null);
+    setEvents([]);
+    setShowRaw(false);
+    setStatus('Scan the MRZ, or type the values in.');
+    refreshCapabilities();
+  }, [refreshCapabilities]);
+
+  /**
+   * Reports the outcome, because the answer is genuinely "no" on some platforms
+   * and a button that silently does nothing is indistinguishable from a bug.
+   */
+  const onOpenSettings = useCallback(async () => {
+    const opened = await openNfcSettings();
+    setStatus(
+      opened
+        ? 'Opened the system NFC settings.'
+        : 'No NFC settings screen on this platform — iOS does not let NFC be toggled.'
+    );
+  }, []);
+
   /** Validates the MRZ input and shows the derived key without any NFC. */
   const onDerive = () => {
     setResult(null);
@@ -155,9 +181,13 @@ export default function App() {
           <Row label="NFC hardware" value={tristate(supported)} />
           <Row label="NFC enabled" value={tristate(enabled)} />
           <View style={styles.buttonRow}>
-            <Button title="Refresh" onPress={refreshCapabilities} />
-            {/* Resolves false on iOS, which has no NFC settings screen. */}
-            <Button title="Open NFC settings" onPress={() => openNfcSettings()} />
+            <Button title="Reset" onPress={onReset} />
+            <Button title="Recheck NFC" onPress={refreshCapabilities} />
+            {/* Android only: iOS has no NFC settings screen, so the button would
+                silently do nothing there and look broken. */}
+            {Platform.OS === 'android' ? (
+              <Button title="Open NFC settings" onPress={onOpenSettings} />
+            ) : null}
           </View>
         </Section>
 

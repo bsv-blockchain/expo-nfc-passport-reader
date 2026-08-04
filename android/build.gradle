@@ -37,6 +37,9 @@ dependencies {
   // upgrading needs a device pass against real chips first, because jmrtd and
   // cert-cvc both bind to this API surface.
   implementation 'org.bouncycastle:bcprov-jdk15on:1.64'
+  // CMS verification for the signed ICAO master list. jmrtd pulls bcprov but
+  // declares bcpkix only for tests, and CMSSignedData lives in bcpkix.
+  implementation 'org.bouncycastle:bcpkix-jdk15on:1.64'
 
   // Portrait decoding: chips store DG2 as JPEG2000 (jj2000) or, for
   // fingerprints, WSQ (jnbis). Needed to hand JavaScript a renderable JPEG.

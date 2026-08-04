@@ -1,6 +1,7 @@
 package org.bsvblockchain.nfcpassportreader
 
 import android.content.Context
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.security.cert.CertificateFactory
@@ -20,6 +21,7 @@ object MasterList {
   const val ASSET_NAME = "masterList.pem"
 
   private var cached: Set<TrustAnchor>? = null
+  private var cachedIcaoAnchors: Set<TrustAnchor>? = null
 
   /**
    * Loads the trust anchors, preferring a caller-supplied override.
@@ -43,7 +45,7 @@ object MasterList {
       if (!file.isFile) {
         throw MasterListUnavailableException(overridePath)
       }
-      return file.inputStream().use { parse(it, overridePath) }
+      return read(file.readBytes(), overridePath, context)
     }
 
     cached?.let {
@@ -52,7 +54,7 @@ object MasterList {
 
     val anchors =
       try {
-        context.assets.open(ASSET_NAME).use { parse(it, ASSET_NAME) }
+        context.assets.open(ASSET_NAME).use { read(it.readBytes(), ASSET_NAME, context) }
       } catch (e: Exception) {
         // No bundled list. Verification proceeds and reports the gap.
         emptySet()
@@ -61,6 +63,36 @@ object MasterList {
     cached = anchors
     return anchors
   }
+
+  /**
+   * Reads either form of master list.
+   *
+   * A PEM bundle is taken on trust — appropriate for an asset covered by the app
+   * signature. An ICAO `.ml` file is CMS-signed, so its signature is verified
+   * against the anchor compiled into the app before any certificate in it is
+   * trusted. That is what makes a list fetched at runtime safe: the server can
+   * withhold an update but cannot forge one.
+   */
+  private fun read(bytes: ByteArray, source: String, context: Context): Set<TrustAnchor> {
+    if (MasterListFile.isPem(bytes)) {
+      return parse(ByteArrayInputStream(bytes), source)
+    }
+    return MasterListFile.readSignedMasterList(bytes, icaoAnchors(context))
+  }
+
+  /** The ICAO master list signer's trust anchor, bundled with the library. */
+  private fun icaoAnchors(context: Context): Set<TrustAnchor> =
+    cachedIcaoAnchors
+      ?: try {
+          context.assets
+            .open(MasterListFile.ANCHOR_ASSET)
+            .use { MasterListFile.readCertificateBundle(it.readBytes()) }
+            .also { cachedIcaoAnchors = it }
+        } catch (e: Exception) {
+          throw MasterListUnavailableException(
+            "${MasterListFile.ANCHOR_ASSET} is missing, so a signed master list cannot be verified"
+          )
+        }
 
   private fun parse(stream: InputStream, source: String): Set<TrustAnchor> {
     val certificates =

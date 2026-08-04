@@ -10,6 +10,7 @@ import {
   Image,
   Platform,
   Pressable,
+  SafeAreaView,
   StyleSheet,
   Text,
   View,
@@ -321,18 +322,22 @@ export function MrzScanner({
   }
 
   return (
-    <View style={styles.fill}>
+    <SafeAreaView style={styles.fill}>
       {/*
-        Fixed to the capture aspect ratio (3:4 portrait) rather than flex:1.
-        Filling a taller view made the preview a centre-crop of the sensor frame,
-        so on-screen coordinates did not correspond to image coordinates and the
-        guide could not be mapped onto the capture at all.
+        The preview is pinned to the capture aspect ratio rather than filling the
+        screen: filling a taller view made it a centre-crop of the sensor frame, so
+        screen coordinates had no fixed relationship to image coordinates and the
+        guide could not be mapped onto the capture.
+        Because it is therefore shorter than the screen, it needs centring in the
+        space above the controls — left to stack from the top it sat under the
+        notch with a black band beneath it.
       */}
-      <View
-        style={[styles.cameraArea, captureAspect ? { aspectRatio: captureAspect } : null]}
-        onLayout={({ nativeEvent }) => {
-          areaBox.current = nativeEvent.layout;
-        }}>
+      <View style={styles.cameraWrap}>
+        <View
+          style={[styles.cameraArea, captureAspect ? { aspectRatio: captureAspect } : null]}
+          onLayout={({ nativeEvent }) => {
+            areaBox.current = nativeEvent.layout;
+          }}>
         {/*
           The camera fills this area and the overlay sits on top as a sibling,
           not a child. Rendering the guides inside CameraView made them vanish
@@ -395,6 +400,7 @@ export function MrzScanner({
                 : 'Starting camera…'}
             </Text>
           </View>
+          </View>
         </View>
       </View>
 
@@ -421,12 +427,13 @@ export function MrzScanner({
           <Text style={styles.cancelText}>Enter values manually</Text>
         </Pressable>
       </View>
-    </View>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: '#000' },
+  cameraWrap: { flex: 1, justifyContent: 'center', backgroundColor: '#000' },
   cameraArea: {
     // Aspect ratio is set at runtime from the first capture, so the preview shows
     // the whole captured frame and screen coordinates map onto image coordinates.
