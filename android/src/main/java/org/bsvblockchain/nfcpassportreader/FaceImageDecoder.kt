@@ -67,9 +67,15 @@ class FaceImageDecoder(private val context: Context) {
     try {
       jp2.outputStream().use { stream.copyTo(it) }
 
+      // getAllParameters() is Java String[][]; each row is
+      // [name, ..., ..., default]. Rows without a default are skipped.
       val defaults = ParameterList()
-      Decoder.getAllParameters().reversed().forEach { entry ->
-        entry.getOrNull(3)?.let { defaults[entry[0]] = it }
+      for (entry in Decoder.getAllParameters()) {
+        val name: String? = entry.getOrNull(0)
+        val defaultValue: String? = entry.getOrNull(3)
+        if (name != null && defaultValue != null) {
+          defaults.setProperty(name, defaultValue)
+        }
       }
       val parameters =
         ParameterList(defaults).apply {
