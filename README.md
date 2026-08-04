@@ -213,7 +213,37 @@ npm run lint
 npm run build
 ```
 
-Native changes need a device. Read the same document on both platforms and diff
-the results field by field; specifically cover a passport **without DG11**, and
-confirm `verification` fails loudly against a master list that omits the issuing
-country's CSCA.
+### Building the native side
+
+```sh
+cd example
+npx expo prebuild --clean
+
+# iOS
+cd ios && pod install && cd ..
+npx expo run:ios --device
+
+# Android — needs JDK 17 or 21, the Android SDK, and the NDK.
+# Note: JDK 25 fails expo-modules-core's CMake step with
+# "A restricted method in java.lang.System has been called".
+npx expo run:android --device
+```
+
+To compile just this module's Kotlin without the NDK:
+
+```sh
+cd example/android && ./gradlew :expo-nfc-passport-reader:compileDebugKotlin
+```
+
+### Testing a change for real
+
+Native changes need a physical device — there is no NFC on simulators or
+emulators. Read the same document on both platforms and diff the results field by
+field. Cover specifically:
+
+- a passport **without DG11**, which is most of them,
+- one with an absent `placeOfBirth` or `identityNo`,
+- `verification` failing loudly against a master list that omits the issuing
+  country's CSCA — a false "verified" is the worst possible bug here,
+- wrong MRZ input, document pulled mid-read, iOS sheet cancelled, Android NFC
+  off, and two concurrent `readPassport` calls.
