@@ -16,6 +16,37 @@ import { ActivityIndicator, Button, Pressable, StyleSheet, Text, View } from 're
  */
 const MRZ_BAND_FRACTION = 0.5;
 
+/**
+ * Capture width we aim for, in pixels.
+ *
+ * A TD3 MRZ is 44 characters across the page. At 1600px, with the page filling
+ * the frame, that is roughly 36px per character — comfortably legible for OCR-B.
+ * Capturing at full sensor resolution instead costs hundreds of milliseconds per
+ * frame in JPEG encoding and disk I/O for pixels that are then thrown away.
+ */
+const TARGET_CAPTURE_WIDTH = 1600;
+
+/**
+ * Picks the smallest offered capture size that is still wide enough.
+ *
+ * Sizes come back as `"WxH"` strings and vary by device, so this cannot be
+ * hardcoded. Falls back to the device default by returning undefined.
+ */
+function chooseCaptureSize(sizes: string[]): string | undefined {
+  const parsed = sizes
+    .map((size) => {
+      const [width, height] = size.split('x').map(Number);
+      return { size, width: width ?? 0, height: height ?? 0 };
+    })
+    .filter((entry) => entry.width > 0 && entry.height > 0)
+    .sort((a, b) => a.width * a.height - b.width * b.height);
+
+  return (
+    parsed.find((entry) => Math.max(entry.width, entry.height) >= TARGET_CAPTURE_WIDTH)?.size ??
+    parsed[parsed.length - 1]?.size
+  );
+}
+
 /** Deletes a temp capture, ignoring failures — cleanup must never break a scan. */
 function discard(uri?: string) {
   if (!uri) return;
@@ -57,8 +88,10 @@ export function MrzScanner({
   const active = useRef(true);
 
   const [ready, setReady] = useState(false);
+  const [pictureSize, setPictureSize] = useState<string | undefined>();
   const [attempts, setAttempts] = useState(0);
   const [lastFrameMs, setLastFrameMs] = useState<number | null>(null);
+  const [captureInfo, setCaptureInfo] = useState<string | null>(null);
   const [message, setMessage] = useState('Hold the whole data page in view, about 20cm away.');
 
   useEffect(() => {
@@ -76,9 +109,11 @@ export function MrzScanner({
 
     try {
       const photo = await camera.current?.takePictureAsync({
-        quality: 0.9,
+        // Compression dominates capture time and OCR is tolerant of it, so this
+        // is well below the 0.9 used for the portrait elsewhere.
+        quality: 0.7,
         // No skipProcessing: the processed image is markedly sharper, and OCR-B
-        // at page distance needs every bit of that.
+        // needs every bit of that once the resolution is this modest.
         shutterSound: false,
       });
       photoUri = photo?.uri;
@@ -98,7 +133,7 @@ export function MrzScanner({
         height: bandHeight,
       });
       const rendered = await context.renderAsync();
-      const cropped = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.9 });
+      const cropped = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.7 });
       croppedUri = cropped.uri;
 
       const recognised = await TextRecognition.recognize(cropped.uri);
@@ -109,6 +144,9 @@ export function MrzScanner({
         return false;
       }
       setLastFrameMs(elapsed);
+      // Confirms the requested pictureSize actually took effect; a device that
+      // ignores it will show its full sensor resolution here.
+      setCaptureInfo(`${photo.width}x${photo.height}`);
 
       if (!mrz) {
         setMessage('No MRZ rows found yet. Flatten the page and avoid glare.');
@@ -198,7 +236,18 @@ export function MrzScanner({
           autofocus="on"
           // Without this the preview flashes on every frame of the scan loop.
           animateShutter={false}
-          onCameraReady={() => setReady(true)}
+          pictureSize={pictureSize}
+          onCameraReady={async () => {
+            // Available sizes are device-specific, so ask rather than assume, and
+            // drop to a modest one before scanning starts.
+            try {
+              const sizes = (await camera.current?.getAvailablePictureSizesAsync()) ?? [];
+              setPictureSize(chooseCaptureSize(sizes));
+            } catch {
+              // Keep the device default; the loop still works, just slower.
+            }
+            setReady(true);
+          }}
         />
 
         <View style={[StyleSheet.absoluteFill, styles.overlay]} pointerEvents="none">
@@ -225,7 +274,7 @@ export function MrzScanner({
             <Text style={styles.message}>{message}</Text>
             <Text style={styles.hint}>
               {ready
-                ? `Scanning — ${attempts} frame(s)${lastFrameMs ? `, ${lastFrameMs}ms each` : ''}`
+                ? `Scanning — ${attempts} frame(s)${lastFrameMs ? `, ${lastFrameMs}ms` : ''}${captureInfo ? ` @ ${captureInfo}` : ''}`
                 : 'Starting camera…'}
             </Text>
           </View>
