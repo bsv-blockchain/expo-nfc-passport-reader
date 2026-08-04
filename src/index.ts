@@ -76,7 +76,9 @@ export async function readPassport(options: ReadPassportOptions): Promise<Passpo
       ...credentials,
       includeImages: options.includeImages ?? false,
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      useExtendedMode: options.useExtendedMode ?? false,
       ...(options.masterListPath !== undefined ? { masterListPath: options.masterListPath } : {}),
+      ...(options.maxReadAmount !== undefined ? { maxReadAmount: options.maxReadAmount } : {}),
     });
   } finally {
     inFlight = false;

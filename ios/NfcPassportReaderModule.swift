@@ -12,6 +12,9 @@ struct ReadPassportOptions: Record {
   @Field var includeImages: Bool = false
   @Field var timeoutMs: Int = 60000
   @Field var masterListPath: String?
+  /// Bytes per read command. Unset leaves the reader's default of 256.
+  @Field var maxReadAmount: Int?
+  @Field var useExtendedMode: Bool = false
 }
 
 public class NfcPassportReaderModule: Module {
@@ -64,6 +67,14 @@ public class NfcPassportReaderModule: Module {
     // state bleed into the next one. JS already serialises reads.
     let reader = PassportReader(masterListURL: masterList)
 
+    // Smaller reads for chips that stall partway through a large data group. The
+    // reader only ever reduces to 0xA0 once, and allows two attempts per group, so
+    // a chip needing a smaller initial read exhausts that budget and fails —
+    // consistently, and partway through DG2.
+    if let maxReadAmount = options.maxReadAmount, maxReadAmount > 0 {
+      reader.overrideNFCDataAmountToRead(amount: maxReadAmount)
+    }
+
     // Read only what we surface, plus SOD, which Passive Authentication needs.
     // DG11 is optional per ICAO 9303 and simply absent on many documents; the
     // reader skips data groups the chip does not advertise in COM.
@@ -80,6 +91,7 @@ public class NfcPassportReaderModule: Module {
       let passport = try await reader.readPassport(
         mrzKey: options.mrzKey,
         tags: tags,
+        useExtendedMode: options.useExtendedMode,
         customDisplayMessage: Self.displayMessage
       )
       return Self.serialize(

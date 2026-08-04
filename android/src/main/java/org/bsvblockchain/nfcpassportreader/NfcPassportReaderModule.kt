@@ -37,6 +37,8 @@ class ReadPassportOptions : Record {
   @Field var includeImages: Boolean = false
   @Field var timeoutMs: Int = 60000
   @Field var masterListPath: String? = null
+  @Field var maxReadAmount: Int? = null
+  @Field var useExtendedMode: Boolean = false
 }
 
 class NfcPassportReaderModule : Module() {
@@ -149,6 +151,8 @@ class NfcPassportReaderModule : Module() {
           ),
         includeImages = options.includeImages,
         trustAnchors = trustAnchors,
+        maxReadAmount = options.maxReadAmount,
+        useExtendedMode = options.useExtendedMode,
       )
     pendingRead = read
 
@@ -195,6 +199,8 @@ class NfcPassportReaderModule : Module() {
                 credentials = read.credentials,
                 includeImages = read.includeImages,
                 trustAnchors = read.trustAnchors,
+                maxReadAmount = read.maxReadAmount,
+                useExtendedMode = read.useExtendedMode,
               )
           finishPendingRead(read) { it.resolve(data.toNativeMap()) }
         } catch (e: CodedException) {
@@ -318,6 +324,8 @@ private class PendingRead(
   val credentials: BacCredentials,
   val includeImages: Boolean,
   val trustAnchors: Set<TrustAnchor>,
+  val maxReadAmount: Int?,
+  val useExtendedMode: Boolean,
 ) {
   private val claimed = AtomicBoolean(false)
   private val settled = AtomicBoolean(false)

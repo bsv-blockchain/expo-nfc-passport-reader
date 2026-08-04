@@ -43,6 +43,8 @@ export default function App() {
   const [birthDate, setBirthDate] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
   const [includePhoto, setIncludePhoto] = useState(true);
+  const [smallReads, setSmallReads] = useState(false);
+  const [extendedMode, setExtendedMode] = useState(false);
 
   const [supported, setSupported] = useState<boolean | null>(null);
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -135,6 +137,8 @@ export default function App() {
       const passport = await readPassport({
         bacKey: { documentNo, birthDate, expiryDate },
         includeImages: includePhoto,
+        useExtendedMode: extendedMode,
+        ...(smallReads ? { maxReadAmount: 0xa0 } : {}),
       });
       setResult(passport);
       setStatus('Read complete. Check the verdict below.');
@@ -200,6 +204,20 @@ export default function App() {
           <View style={styles.switchRow}>
             <Text style={styles.label}>Include portrait (DG2)</Text>
             <Switch value={includePhoto} onValueChange={setIncludePhoto} />
+          </View>
+
+          {/*
+            Some chips stall partway through a large data group at the default
+            256-byte read — Dutch passports are a known case. 160 is the most
+            widely-compatible value; slower, but it completes.
+          */}
+          <View style={styles.switchRow}>
+            <Text style={styles.label}>Conservative reads (160 bytes)</Text>
+            <Switch value={smallReads} onValueChange={setSmallReads} />
+          </View>
+          <View style={styles.switchRow}>
+            <Text style={styles.label}>Extended-length APDUs</Text>
+            <Switch value={extendedMode} onValueChange={setExtendedMode} />
           </View>
 
           <View style={styles.buttonRow}>

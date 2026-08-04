@@ -159,6 +159,27 @@ export type ReadPassportOptions = {
    * the shipped release without waiting for a package update.
    */
   masterListPath?: string;
+  /**
+   * Bytes to request per read command. Defaults to the platform maximum (256).
+   *
+   * Reduce this for chips that fail partway through a large data group — DG2
+   * especially. Not every chip honours a 256-byte read, and the failure looks
+   * like a stalled or aborted read rather than a length error. **160 (`0xA0`) is
+   * the most widely-compatible value**; some documents need it, and Dutch
+   * passports are a known example.
+   *
+   * The cost is speed: more, smaller commands for the same data. Leave unset
+   * unless a specific document needs it.
+   */
+  maxReadAmount?: number;
+  /**
+   * Use extended-length APDUs.
+   *
+   * Some chips expose data — long Active Authentication responses, large data
+   * groups — that does not fit the 256-byte short form. Off by default because
+   * not all readers and chips negotiate it cleanly.
+   */
+  useExtendedMode?: boolean;
 };
 
 export type NfcPassportReaderModuleEvents = {
@@ -177,6 +198,8 @@ export type NativeReadPassportOptions = {
   includeImages: boolean;
   timeoutMs: number;
   masterListPath?: string;
+  maxReadAmount?: number;
+  useExtendedMode: boolean;
 };
 
 /**

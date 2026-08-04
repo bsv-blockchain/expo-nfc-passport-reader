@@ -56,6 +56,9 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
     credentials: BacCredentials,
     includeImages: Boolean,
     trustAnchors: Set<TrustAnchor>,
+    /** Bytes per read command; null uses jmrtd's default block size. */
+    maxReadAmount: Int? = null,
+    useExtendedMode: Boolean = false,
   ): PassportData {
     // A passport read is many APDUs; the platform default is low enough that a
     // steadily-held document still reports "tag was lost".
@@ -65,7 +68,7 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
       val cardService = CardService.getInstance(isoDep)
       cardService.open()
 
-      val service = openPassportService(cardService)
+      val service = openPassportService(cardService, maxReadAmount, useExtendedMode)
       service.open()
 
       val bacKey = BACKey(credentials.documentNo, credentials.birthDate, credentials.expiryDate)
@@ -115,11 +118,18 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
    * SFI stays off: not every chip implements short file identifiers, and
    * selecting by full file ID works everywhere.
    */
-  private fun openPassportService(cardService: CardService): PassportService =
+  private fun openPassportService(
+    cardService: CardService,
+    maxReadAmount: Int?,
+    useExtendedMode: Boolean,
+  ): PassportService =
     PassportService(
       cardService,
-      PassportService.NORMAL_MAX_TRANCEIVE_LENGTH,
-      PassportService.DEFAULT_MAX_BLOCKSIZE,
+      if (useExtendedMode) PassportService.EXTENDED_MAX_TRANCEIVE_LENGTH
+      else PassportService.NORMAL_MAX_TRANCEIVE_LENGTH,
+      // Block size is the read-chunk equivalent of the iOS data-amount override:
+      // some chips stall partway through a large data group at the default.
+      maxReadAmount?.takeIf { it > 0 } ?: PassportService.DEFAULT_MAX_BLOCKSIZE,
       /* isSFIEnabled = */ false,
       /* shouldCheckMAC = */ true,
     )
