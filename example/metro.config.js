@@ -23,6 +23,10 @@ config.resolver.extraNodeModules = {
   'expo-nfc-passport-reader': '..',
 };
 
+// Metro does not treat .onnx as an asset by default, so the face-recognition model
+// would not be bundled and Asset.fromModule() could not resolve it.
+config.resolver.assetExts.push('onnx');
+
 config.watchFolders = [path.resolve(__dirname, '..')];
 
 config.transformer.getTransformOptions = async () => ({

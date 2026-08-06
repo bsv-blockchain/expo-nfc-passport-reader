@@ -73,3 +73,8 @@ example/android/
 # decision, not a convenience. Build it locally with scripts/build-master-list.md.
 ios/assets/masterList.pem
 android/src/main/assets/masterList.pem
+
+# Face-recognition model, fetched from OpenCV Zoo (Apache 2.0).
+# Redistributable, but kept out of git to avoid a 10MB binary in the repo.
+# See example/scripts/fetch-face-model.md.
+example/assets/models/*.onnx

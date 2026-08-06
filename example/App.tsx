@@ -14,6 +14,7 @@ import { File } from 'expo-file-system';
 import { useCallback, useEffect, useState } from 'react';
 
 import { FaceLiveness, type LivenessResult } from './FaceLiveness';
+import { runSelfTest, type CheckResult } from './faceSelfTest';
 import { MrzScanner } from './MrzScanner';
 import {
   ActivityIndicator,
@@ -53,6 +54,8 @@ export default function App() {
   const [scanning, setScanning] = useState(false);
   const [checkingLiveness, setCheckingLiveness] = useState(false);
   const [liveness, setLiveness] = useState<LivenessResult | null>(null);
+  const [selfTesting, setSelfTesting] = useState(false);
+  const [selfTest, setSelfTest] = useState<CheckResult[]>([]);
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState('Scan the MRZ, or type the values in.');
   const [derived, setDerived] = useState<string | null>(null);
@@ -124,6 +127,21 @@ export default function App() {
         ? 'Opened the system NFC settings.'
         : 'No NFC settings screen on this platform — iOS does not let NFC be toggled.'
     );
+  }, []);
+
+  /** Runs the face-pipeline checks. See faceSelfTest.ts for why they matter. */
+  const onSelfTest = useCallback(async () => {
+    setSelfTesting(true);
+    setSelfTest([]);
+    try {
+      setSelfTest(await runSelfTest());
+    } catch (error) {
+      setSelfTest([
+        { name: 'Self-test crashed', passed: false, detail: (error as Error).message },
+      ]);
+    } finally {
+      setSelfTesting(false);
+    }
   }, []);
 
   /** Validates the MRZ input and shows the derived key without any NFC. */
@@ -282,6 +300,27 @@ export default function App() {
             ))}
           </Section>
         ) : null}
+
+        <Section title="Face pipeline self-test">
+          {/*
+            Run this before trusting any comparison. A broken embedding pipeline
+            returns plausible numbers rather than throwing, so the numbers mean
+            nothing until these pass.
+          */}
+          <Button
+            title={selfTesting ? 'Running…' : 'Run self-test'}
+            onPress={onSelfTest}
+            disabled={selfTesting}
+          />
+          {selfTest.map((check) => (
+            <View key={check.name} style={styles.row}>
+              <Text style={check.passed ? styles.ok : styles.warn}>
+                {check.passed ? '✓' : '✗'} {check.name}
+              </Text>
+              <Text style={[styles.mono, styles.checkDetail]}>{check.detail}</Text>
+            </View>
+          ))}
+        </Section>
 
         {result ? (
           <>
@@ -535,4 +574,5 @@ const styles = StyleSheet.create({
   photo: { width: 120, height: 150, borderRadius: 6, resizeMode: 'cover' },
   debugRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
   debugText: { flex: 1, gap: 2 },
+  checkDetail: { flexShrink: 1, textAlign: 'right' },
 });
