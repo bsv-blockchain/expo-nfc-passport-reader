@@ -33,8 +33,12 @@ Pod::Spec.new do |s|
 
   s.source_files = '**/*.{h,m,mm,swift,hpp,cpp}'
 
-  # Bundled CSCA master list used for Passive Authentication.
+  # Bundled CSCA master list, and the ICAO anchor used to verify signed updates.
+  #
+  # Restricted to *.pem so documentation living in assets/ is not shipped inside
+  # the app. Note this glob is resolved when `pod install` runs: an asset added
+  # afterwards is silently absent from the built bundle until it runs again.
   s.resource_bundles = {
-    'ExpoNfcPassportReaderAssets' => ['assets/**/*']
+    'ExpoNfcPassportReaderAssets' => ['assets/*.pem']
   }
 end
