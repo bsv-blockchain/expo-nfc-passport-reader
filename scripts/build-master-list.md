@@ -44,11 +44,19 @@ Verified against `ICAO_ML_20260721154956.ml` (July 2026): 581 certificates,
 91 countries.
 
 ```sh
-# 1. Unwrap the CMS SignedData. The encapsulated content type is
+# 1. Unwrap the CMS SignedData, verifying it. The encapsulated content type is
 #    2.23.136.1.1.2 (id-icao-cscaMasterList).
-#    -noverify skips validating the ICAO signer certificate, which is about
-#    trusting the list's own signature, not the CSCAs inside it.
-openssl cms -verify -noverify -inform DER -in ICAO_ML_*.ml \
+#
+#    -purpose any is required, not a relaxation: OpenSSL's CMS code applies an
+#    "smime_sign" purpose by default, and the master list signer is a document
+#    signer, so without it a genuine list fails with "unsuitable certificate
+#    purpose". iOS sets X509_PURPOSE_ANY for the same reason.
+#
+#    -CAfile is what makes this worth doing: it checks the list really was signed
+#    by ICAO, against the same anchor compiled into the app. Prefer this over the
+#    -noverify shortcut — you are about to bake the result in as a trust anchor.
+openssl cms -verify -inform DER -in ICAO_ML_*.ml -purpose any \
+  -CAfile ios/assets/icaoMasterListAnchor.pem \
   -out masterlist-content.der -outform DER
 
 # 2. Extract the certificate set. The content is

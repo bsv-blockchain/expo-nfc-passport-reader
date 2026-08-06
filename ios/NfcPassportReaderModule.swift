@@ -1,4 +1,5 @@
 import CoreNFC
+import CryptoKit
 import ExpoModulesCore
 import NFCPassportReader
 
@@ -127,24 +128,79 @@ public class NfcPassportReaderModule: Module {
     if let overridePath {
       let url = URL(fileURLWithPath: overridePath)
       guard FileManager.default.fileExists(atPath: url.path) else {
-        throw MasterListMissingException(overridePath)
+        throw MasterListUnavailableException(overridePath)
       }
+      return try Self.pemMasterList(at: url)
+    }
+    guard let bundled = Self.bundledMasterListURL() else { return nil }
+    return try Self.pemMasterList(at: bundled)
+  }
+
+  /// A master list in the form the reader can actually consume.
+  ///
+  /// `NFCPassportReader` loads its CA file strictly as PEM — `X509_LOOKUP_file` with
+  /// `X509_FILETYPE_PEM` — so a signed ICAO `.ml` is verified against the bundled
+  /// anchor here and written out as PEM. A file that is already PEM is passed
+  /// straight through and never read into memory.
+  ///
+  /// The converted file is **content-addressed**: its name carries a digest of the
+  /// source, so re-reading the same list reuses the same file, a changed list gets a
+  /// new one, and there is no cache to invalidate or lock.
+  private static func pemMasterList(at url: URL) throws -> URL {
+    // Sniff a prefix rather than reading what may be several megabytes of PEM.
+    let head = (try? FileHandle(forReadingFrom: url).read(upToCount: 64)) ?? Data()
+    if MasterListFile.isPem(head) {
       return url
     }
-    return Self.bundledMasterListURL()
+
+    guard let anchor = bundledAnchorURL() else {
+      throw MasterListUnavailableException(
+        "\(MasterListFile.anchorResource).pem is missing, so a signed master list cannot be verified"
+      )
+    }
+
+    guard let data = try? Data(contentsOf: url) else {
+      throw MasterListUnavailableException("\(url.lastPathComponent) could not be read")
+    }
+
+    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    let converted = FileManager.default.temporaryDirectory
+      .appendingPathComponent("masterList-\(digest.prefix(16)).pem")
+
+    // Already converted in an earlier read: same bytes in, same bytes out.
+    if FileManager.default.fileExists(atPath: converted.path) {
+      return converted
+    }
+
+    let pem = try MasterListFile.pemFromSignedMasterList(data, anchorFile: anchor)
+    do {
+      try pem.write(to: converted, atomically: true, encoding: .utf8)
+    } catch {
+      throw MasterListUnavailableException(
+        "the verified master list could not be written to \(converted.lastPathComponent)")
+    }
+    return converted
   }
 
   private static func bundledMasterListURL() -> URL? {
+    bundledResourceURL(named: "masterList")
+  }
+
+  private static func bundledAnchorURL() -> URL? {
+    bundledResourceURL(named: MasterListFile.anchorResource)
+  }
+
+  private static func bundledResourceURL(named name: String) -> URL? {
     // Resource bundles resolve differently for static vs dynamic linkage, so
     // check the module bundle and the app bundle, directly and nested.
     for candidate in [Bundle(for: NfcPassportReaderModule.self), Bundle.main] {
-      if let url = candidate.url(forResource: "masterList", withExtension: "pem") {
+      if let url = candidate.url(forResource: name, withExtension: "pem") {
         return url
       }
       if let nested = candidate.url(
         forResource: "ExpoNfcPassportReaderAssets", withExtension: "bundle"),
         let nestedBundle = Bundle(url: nested),
-        let url = nestedBundle.url(forResource: "masterList", withExtension: "pem") {
+        let url = nestedBundle.url(forResource: name, withExtension: "pem") {
         return url
       }
     }
@@ -378,7 +434,10 @@ internal final class NfcUnsupportedException: Exception {
   override var reason: String { "This device cannot read NFC documents." }
 }
 
-internal final class MasterListMissingException: GenericException<String> {
+/// Named for parity with Android's `MasterListUnavailableException`, which carries the
+/// same code and produces the same message. Covers both a list that is absent and one
+/// that is present but fails verification — the caller's situation is identical.
+internal final class MasterListUnavailableException: GenericException<String> {
   override var code: String { "PA_FAILED" }
   override var reason: String {
     "Cannot verify the document: the CSCA master list is unavailable (\(param))."

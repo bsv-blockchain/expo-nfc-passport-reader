@@ -29,6 +29,7 @@ from typing import Iterator, NamedTuple
 _SEQUENCE = 0x30
 _SET = 0x31
 _INTEGER = 0x02
+_OID = 0x06
 
 
 class Element(NamedTuple):
@@ -74,9 +75,28 @@ def _certificates(data: bytes) -> list[Element]:
     """Locate every Certificate in the blob."""
     outer = list(_iter_tlv(data, 0, len(data)))
 
-    # CscaMasterList: SEQUENCE { INTEGER version, SET OF Certificate }
     if len(outer) == 1 and outer[0].tag == _SEQUENCE:
         members = list(_iter_tlv(data, outer[0].value_start, outer[0].end))
+
+        # A CMS SignedData starts SEQUENCE { OBJECT IDENTIFIER, [0] ... } — that is a
+        # whole .ml file, not the content inside it. Refuse it explicitly.
+        #
+        # Without this it fell through to the concatenated-certificates case below and
+        # emitted the entire file as one base64 block that looks exactly like a
+        # certificate. The resulting bundle is syntactically fine PEM containing zero
+        # usable CSCAs, so every document would simply fail to establish an issuer, with
+        # nothing anywhere saying why. A certificate never begins with an OID, so this
+        # test cannot misfire on real input.
+        if members and members[0].tag == _OID:
+            raise ValueError(
+                "this looks like a CMS SignedData (a raw .ml file), not the content "
+                "inside it. Unwrap it first:\n"
+                "  openssl cms -verify -inform DER -in icao.ml -purpose any \\\n"
+                "    -CAfile ios/assets/icaoMasterListAnchor.pem \\\n"
+                "    -out content.der -outform DER"
+            )
+
+        # CscaMasterList: SEQUENCE { INTEGER version, SET OF Certificate }
         if len(members) == 2 and members[0].tag == _INTEGER and members[1].tag == _SET:
             return [
                 element

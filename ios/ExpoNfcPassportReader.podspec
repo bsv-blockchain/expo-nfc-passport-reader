@@ -23,6 +23,15 @@ Pod::Spec.new do |s|
   # neither carry ~7k lines of copied Swift nor fight over the OpenSSL version.
   s.dependency 'NFCPassportReader', '~> 2.3'
 
+  # Declared because MasterListFile.swift imports OpenSSL directly, to verify a
+  # signed ICAO .ml master list with CMS_verify. It would probably resolve anyway
+  # as a transitive dependency, but relying on another pod's module happening to
+  # be in the search path is how builds break on someone else's machine.
+  #
+  # Intentionally unversioned: NFCPassportReader pins an exact version, and a
+  # second constraint here could only ever conflict with it.
+  s.dependency 'OpenSSL-Universal'
+
   # CoreNFC is weak-linked so the library still loads on hardware without it.
   s.xcconfig = { 'OTHER_LDFLAGS' => '-weak_framework CoreNFC' }
 

@@ -154,9 +154,26 @@ export type ReadPassportOptions = {
    */
   timeoutMs?: number;
   /**
-   * Absolute path to a PEM bundle of CSCA certificates, overriding the one
-   * bundled with the library. Use this to supply a fresher master list than
-   * the shipped release without waiting for a package update.
+   * Absolute path to a CSCA master list, overriding the one bundled with the
+   * library. Use this to supply a fresher list than the shipped release without
+   * waiting for a package update.
+   *
+   * Either form is accepted, on both platforms, and the difference matters:
+   *
+   * - A **PEM bundle** of CSCA certificates is taken on trust. Whoever produced
+   *   the file is believed. That is fine for an asset baked in at build time,
+   *   where the app signature covers it.
+   * - A signed **ICAO `.ml`** file is CMS `SignedData`, and its signature is
+   *   verified against an ICAO anchor compiled into the library before any
+   *   certificate inside it is trusted.
+   *
+   * Prefer the signed form for anything fetched at runtime. It is what makes the
+   * download safe: a server can withhold an update but cannot forge one. Handing
+   * a PEM bundle to a runtime download path would make that server a trust
+   * anchor for document verification.
+   *
+   * A file that cannot be read, or a signed list that fails verification, raises
+   * `PA_FAILED` rather than falling back silently.
    */
   masterListPath?: string;
   /**
