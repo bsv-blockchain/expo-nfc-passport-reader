@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "main": "index.ts",
   "dependencies": {
+    "@react-native-ml-kit/face-detection": "^2.0.1",
     "@react-native-ml-kit/text-recognition": "^2.0.0",
     "expo": "~57.0.10",
     "expo-camera": "~57.0.3",
@@ -12,6 +13,7 @@
     "react-native": "0.86.2"
   },
   "devDependencies": {
+    "@types/jest": "^29.5.14",
     "@types/react": "~19.2.2",
     "typescript": "~6.0.3"
   },

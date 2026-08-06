@@ -10,8 +10,10 @@ import {
   type ParsedMrz,
   type PassportResult,
 } from 'expo-nfc-passport-reader';
+import { File } from 'expo-file-system';
 import { useCallback, useEffect, useState } from 'react';
 
+import { FaceLiveness, type LivenessResult } from './FaceLiveness';
 import { MrzScanner } from './MrzScanner';
 import {
   ActivityIndicator,
@@ -49,6 +51,8 @@ export default function App() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
 
   const [scanning, setScanning] = useState(false);
+  const [checkingLiveness, setCheckingLiveness] = useState(false);
+  const [liveness, setLiveness] = useState<LivenessResult | null>(null);
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState('Scan the MRZ, or type the values in.');
   const [derived, setDerived] = useState<string | null>(null);
@@ -82,6 +86,15 @@ export default function App() {
     };
   }, [logEvent, refreshCapabilities]);
 
+  /** Deletes a retained capture, ignoring failures. */
+  const discardFile = (uri: string) => {
+    try {
+      new File(uri).delete();
+    } catch {
+      // Already gone.
+    }
+  };
+
   /** Clears everything back to a fresh state, for testing repeatedly. */
   const onReset = useCallback(() => {
     setDocumentNo('');
@@ -91,6 +104,11 @@ export default function App() {
     setDerived(null);
     setEvents([]);
     setShowRaw(false);
+    setLiveness((previous) => {
+      // The capture is a file we own; resetting must not leak it.
+      if (previous) discardFile(previous.uri);
+      return null;
+    });
     setStatus('Scan the MRZ, or type the values in.');
     refreshCapabilities();
   }, [refreshCapabilities]);
@@ -151,6 +169,23 @@ export default function App() {
   };
 
   const canRead = documentNo.length > 0 && birthDate.length > 0 && expiryDate.length > 0;
+
+  if (checkingLiveness) {
+    return (
+      <FaceLiveness
+        onCancel={() => setCheckingLiveness(false)}
+        onPassed={(result) => {
+          // Replacing an earlier capture: delete the file it owned.
+          setLiveness((previous) => {
+            if (previous) discardFile(previous.uri);
+            return result;
+          });
+          setCheckingLiveness(false);
+          setStatus('Liveness passed.');
+        }}
+      />
+    );
+  }
 
   if (scanning) {
     return (
@@ -274,6 +309,41 @@ export default function App() {
                 <Text style={styles.muted}>
                   {includePhoto ? 'No portrait returned.' : 'Not requested.'}
                 </Text>
+              )}
+            </Section>
+
+            <Section title="Liveness">
+              {/* Only offered once there is a portrait to compare against. */}
+              {result.originalFacePhoto ? (
+                <>
+                  <Button title="Check liveness" onPress={() => setCheckingLiveness(true)} />
+                  {liveness ? (
+                    <View style={styles.debugRow}>
+                      <Image
+                        source={{ uri: liveness.uri }}
+                        style={styles.photo}
+                        resizeMode="cover"
+                      />
+                      <View style={styles.debugText}>
+                        <Text style={styles.ok}>Liveness passed</Text>
+                        <Row
+                          label="Head pose"
+                          value={`${liveness.face.rotationY.toFixed(0)}° / ${liveness.face.rotationX.toFixed(0)}°`}
+                        />
+                        <Row
+                          label="Frame"
+                          value={`${Math.round(liveness.face.frame.width)}px face`}
+                        />
+                      </View>
+                    </View>
+                  ) : (
+                    <Text style={styles.muted}>
+                      Proves a live person is present. Not yet compared against the portrait.
+                    </Text>
+                  )}
+                </>
+              ) : (
+                <Text style={styles.muted}>Read a passport with the portrait first.</Text>
               )}
             </Section>
 
@@ -463,4 +533,6 @@ const styles = StyleSheet.create({
     color: '#333',
   },
   photo: { width: 120, height: 150, borderRadius: 6, resizeMode: 'cover' },
+  debugRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  debugText: { flex: 1, gap: 2 },
 });

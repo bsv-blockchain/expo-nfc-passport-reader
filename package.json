@@ -44,7 +44,8 @@
     "testEnvironment": "node",
     "roots": [
       "<rootDir>/src",
-      "<rootDir>/plugin"
+      "<rootDir>/plugin",
+      "<rootDir>/example"
     ],
     "transform": {
       "^.+\\.[jt]sx?$": [
