@@ -107,6 +107,11 @@ class NfcPassportReaderModule : Module() {
         false
       }
     }
+
+    AsyncFunction("verifyMasterList") { path: String ->
+      val (certificateCount, signed) = MasterList.verify(context, path)
+      mapOf("certificateCount" to certificateCount, "signed" to signed)
+    }
   }
 
   // ---- Read lifecycle ------------------------------------------------------

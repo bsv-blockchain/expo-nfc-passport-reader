@@ -170,6 +170,7 @@ store JPEG2000, which React Native cannot render; it is transcoded for you.
 | --- | --- |
 | `readPassport(options)` | The main call. One at a time; a concurrent call rejects with `BUSY`. |
 | `stopReading()` | **Android only.** No-op on iOS — see below. |
+| `verifyMasterList(path)` | Checks a CSCA master list and reports its certificate count and whether an ICAO signature was verified. Use before adopting a fetched list — see below. |
 | `isNfcSupported()` | Both platforms. |
 | `isNfcEnabled()` | Android reads the adapter. iOS has no NFC toggle, so it mirrors `isNfcSupported()`. |
 | `openNfcSettings()` | Android opens the settings screen. Resolves `false` on iOS, which has none. |
@@ -177,6 +178,48 @@ store JPEG2000, which React Native cannot render; it is transcoded for you.
 | `addNfcStateChangedListener(cb)` | **Android only.** Same. |
 | `parseMrz`, `findMrz` | Parse MRZ text into a validated `bacKey`. `findMrz` locates the rows inside noisy OCR output. Both verify every check digit and repair common misreads. |
 | `deriveBacCredentials`, `mrzCheckDigit`, `toMrzDate`, `fromMrzDate` | MRZ helpers, exported for testing and for building your own scan flows. |
+
+### Keeping the master list current
+
+A CSCA that appears after your release is a CSCA your app cannot verify: documents
+issued under it fail with the issuer not established, and nothing about that
+improves on its own. So the list has two halves.
+
+**A snapshot bundled at build time** is the default and the fallback. It works
+offline, out of the box, and the app signature covers it — no signature check is
+needed or possible on a file you compiled in.
+
+**A signed list fetched at runtime** closes the gap without a release. Download the
+ICAO `.ml`, check it, and only then use it:
+
+```ts
+const info = await verifyMasterList(path);
+if (!info.signed) throw new Error('unsigned list from a network — refuse it');
+
+const passport = await readPassport({ bacKey, masterListPath: path });
+```
+
+**Verification, not the transport, is what makes this safe.** The `.ml` is CMS-signed
+by ICAO and checked against an anchor compiled into this library, on both platforms.
+The host serving the file is therefore not trusted: it can withhold an update or
+serve a stale one, but it cannot forge a list. That is why `signed` exists and why
+you should require it — a PEM bundle proves nothing about its origin, so accepting
+one from a network hands the choice of trusted CSCAs to whoever answered the request.
+
+Verify *before* adopting rather than during a read. A read that fails on a bad
+download has already passed over the bundled list; checking first means a failure
+costs nothing.
+
+Two things this does not decide for you:
+
+- **Whether you may host the list at all.** ICAO PKD terms restrict
+  redistribution — the same reason no list ships here. That is a licensing question,
+  and it needs answering before you point a client at a URL.
+- **How often to refresh.** ICAO publishes irregularly. Fetching on launch is
+  wasteful; fetching never defeats the purpose.
+
+The example app implements the whole flow in `example/masterList.ts`, with the
+endpoint left unset.
 
 ## Troubleshooting
 

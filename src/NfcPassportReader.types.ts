@@ -209,6 +209,32 @@ export type NfcPassportReaderModuleEvents = {
 };
 
 /** Shape the native modules accept — normalised, so natives parse no dates. */
+/**
+ * What a master list turned out to contain.
+ *
+ * Returned by `verifyMasterList`, whose purpose is to let a caller check a list
+ * **before** adopting it, rather than discovering during a read that a download was
+ * corrupt and having nothing to fall back to.
+ */
+export type MasterListInfo = {
+  /**
+   * Number of CSCA certificates in the list.
+   *
+   * Worth checking rather than assuming: the July 2026 ICAO list carries 581. A list
+   * that verifies but holds a handful of certificates is a sign something upstream
+   * truncated it, and it would silently fail to establish most issuers.
+   */
+  certificateCount: number;
+  /**
+   * True when an ICAO signature was verified against the anchor compiled into the
+   * library; false for a plain PEM bundle, which is taken on trust.
+   *
+   * A caller adopting a list fetched over the network should require this. Otherwise
+   * whoever served the file decides which CSCAs to trust.
+   */
+  signed: boolean;
+};
+
 export type NativeReadPassportOptions = {
   documentNo: string;
   birthDate: string;

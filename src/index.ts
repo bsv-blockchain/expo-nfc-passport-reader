@@ -2,6 +2,7 @@ import type { EventSubscription } from 'expo-modules-core';
 import { Platform } from 'react-native';
 
 import {
+  type MasterListInfo,
   type NativePassportResult,
   NfcPassportReaderErrorCode,
   type PassportResult,
@@ -108,6 +109,32 @@ function expandDates(native: NativePassportResult): PassportResult {
       { cause }
     );
   }
+}
+
+/**
+ * Checks a CSCA master list file and reports what it contains.
+ *
+ * The point is to make a fetched list **adoptable**. Without this, the only way to
+ * find out whether a download is usable is to attempt a read with it, and by then
+ * the alternative — the list bundled with the app — has already been passed over.
+ * So: download, verify, and only then pass the path to {@link readPassport}. If
+ * verification fails, discard the file and keep using the bundled list.
+ *
+ * A signed ICAO `.ml` is verified against the anchor compiled into the library. A
+ * PEM bundle is only parsed and counted — there is nothing to verify, which is
+ * exactly why `signed` is reported. **Require `signed` for anything off a network**;
+ * otherwise the server that served the file decides which CSCAs you trust, and a
+ * substituted list makes forged documents verify cleanly.
+ *
+ * This does not change which list a read uses. Pass the path to
+ * {@link readPassport} for that.
+ *
+ * @param path Absolute path to a PEM bundle or a signed ICAO `.ml` file.
+ * @throws {NfcPassportReaderError} `PA_FAILED` if the file is missing, unreadable,
+ *   fails signature verification, or carries no usable certificates.
+ */
+export async function verifyMasterList(path: string): Promise<MasterListInfo> {
+  return NfcPassportReaderModule.verifyMasterList(path);
 }
 
 /**

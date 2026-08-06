@@ -11,6 +11,7 @@ import {
   openNfcSettings,
   readPassport,
   stopReading,
+  verifyMasterList,
 } from '../index';
 
 // These factories are hoisted above the imports above, so they must be
@@ -23,6 +24,7 @@ jest.mock('../NfcPassportReaderModule', () => ({
     isNfcSupported: jest.fn(),
     isNfcEnabled: jest.fn(),
     openNfcSettings: jest.fn(),
+    verifyMasterList: jest.fn(),
     addListener: jest.fn(() => ({ remove: jest.fn() })),
   },
 }));
@@ -190,6 +192,34 @@ describe('platform behaviour', () => {
     mockPlatform.OS = 'ios';
     stopReading();
     expect(mockNative.stopReading).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('verifyMasterList', () => {
+  it('reports what a signed list contains, on both platforms', async () => {
+    mockNative.verifyMasterList.mockResolvedValue({ certificateCount: 581, signed: true });
+    for (const os of ['ios', 'android'] as const) {
+      mockPlatform.OS = os;
+      await expect(verifyMasterList('/tmp/icao.ml')).resolves.toEqual({
+        certificateCount: 581,
+        signed: true,
+      });
+    }
+    expect(mockNative.verifyMasterList).toHaveBeenCalledWith('/tmp/icao.ml');
+  });
+
+  it('does not swallow a verification failure', async () => {
+    // Reporting an unverified list as usable is the one outcome that must not happen:
+    // the caller would adopt it and every forged document signed by its CSCAs would
+    // then verify cleanly.
+    mockNative.verifyMasterList.mockRejectedValue(new Error('signature does not verify'));
+    await expect(verifyMasterList('/tmp/tampered.ml')).rejects.toThrow(/does not verify/);
+  });
+
+  it('does not start a read, so it cannot collide with one', async () => {
+    mockNative.verifyMasterList.mockResolvedValue({ certificateCount: 4, signed: false });
+    await verifyMasterList('/tmp/list.pem');
+    expect(mockNative.readPassport).not.toHaveBeenCalled();
   });
 });
 

@@ -59,6 +59,10 @@ public class NfcPassportReaderModule: Module {
     AsyncFunction("openNfcSettings") { () -> Bool in
       false
     }
+
+    AsyncFunction("verifyMasterList") { (path: String) -> [String: Any] in
+      try Self.verifyMasterList(path)
+    }
   }
 
   private func readPassport(_ options: ReadPassportOptions) async throws -> [String: Any?] {
@@ -180,6 +184,44 @@ public class NfcPassportReaderModule: Module {
         "the verified master list could not be written to \(converted.lastPathComponent)")
     }
     return converted
+  }
+
+  /// Verifies a master list and reports what it holds, without starting a read.
+  ///
+  /// Counting the certificates costs a full read of the file, which the read path
+  /// deliberately avoids for an already-PEM list. Here it is the whole point: a caller
+  /// deciding whether to adopt a downloaded list needs to know it is not a truncated
+  /// one, and a count is the cheapest signal that carries that.
+  private static func verifyMasterList(_ path: String) throws -> [String: Any] {
+    let url = URL(fileURLWithPath: path)
+    guard FileManager.default.fileExists(atPath: url.path) else {
+      throw MasterListUnavailableException(path)
+    }
+    guard let data = try? Data(contentsOf: url) else {
+      throw MasterListUnavailableException("\(url.lastPathComponent) could not be read")
+    }
+
+    let signed = !MasterListFile.isPem(data)
+    let pem: String
+    if signed {
+      guard let anchor = bundledAnchorURL() else {
+        throw MasterListUnavailableException(
+          "\(MasterListFile.anchorResource).pem is missing, so a signed master list cannot be verified"
+        )
+      }
+      pem = try MasterListFile.pemFromSignedMasterList(data, anchorFile: anchor)
+    } else {
+      guard let text = String(data: data, encoding: .utf8) else {
+        throw MasterListUnavailableException("\(url.lastPathComponent) is not readable as text")
+      }
+      pem = text
+    }
+
+    let count = pem.components(separatedBy: "-----BEGIN CERTIFICATE-----").count - 1
+    guard count > 0 else {
+      throw MasterListUnavailableException("\(url.lastPathComponent) contains no certificates")
+    }
+    return ["certificateCount": count, "signed": signed]
   }
 
   private static func bundledMasterListURL() -> URL? {

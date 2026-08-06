@@ -65,6 +65,27 @@ object MasterList {
   }
 
   /**
+   * Verifies a list and reports what it holds, without performing a read.
+   *
+   * Exists so a fetched list can be checked *before* it is adopted. Discovering during
+   * a read that a download was corrupt is too late — the bundled list has already been
+   * passed over by then.
+   *
+   * @return the certificate count, and whether an ICAO signature was verified as
+   *   opposed to the file being a PEM bundle taken on trust.
+   * @throws MasterListUnavailableException if the file is missing or unusable.
+   */
+  fun verify(context: Context, path: String): Pair<Int, Boolean> {
+    val file = File(path)
+    if (!file.isFile) {
+      throw MasterListUnavailableException(path)
+    }
+    val bytes = file.readBytes()
+    val signed = !MasterListFile.isPem(bytes)
+    return read(bytes, path, context).size to signed
+  }
+
+  /**
    * Reads either form of master list.
    *
    * A PEM bundle is taken on trust — appropriate for an asset covered by the app

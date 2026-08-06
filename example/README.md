@@ -81,6 +81,12 @@ the Verification section is for:
 - `Issuer NOT established` is expected out of the box — no CSCA master list ships
   with the package, so `passportCorrectlySigned` cannot be true. See
   [`../scripts/build-master-list.md`](../scripts/build-master-list.md).
+  The **CSCA master list** section can also fetch a signed ICAO `.ml` and adopt it
+  once it verifies, which is how a newly-published country CSCA is picked up without
+  an app release. **No source is configured** — set `MASTER_LIST_URL` in
+  `masterList.ts`; until then the button explains that rather than failing obscurely.
+  A fetched list is only used if ICAO's signature verifies against the anchor
+  compiled into the library, so the host serving it is not trusted.
 - `Data groups untampered` and `SOD signature valid` are meaningful without a
   master list, and should both be `yes` for a genuine document.
 

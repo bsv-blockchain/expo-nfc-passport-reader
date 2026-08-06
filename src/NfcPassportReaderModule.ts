@@ -1,6 +1,7 @@
 import { NativeModule, requireNativeModule } from 'expo';
 
 import type {
+  MasterListInfo,
   NativePassportResult,
   NativeReadPassportOptions,
   NfcPassportReaderModuleEvents,
@@ -19,6 +20,8 @@ declare class NfcPassportReaderModule extends NativeModule<NfcPassportReaderModu
   isNfcEnabled(): Promise<boolean>;
   /** Android only; a no-op returning false on iOS. */
   openNfcSettings(): Promise<boolean>;
+  /** Verifies a master list file without starting a read. Rejects if unusable. */
+  verifyMasterList(path: string): Promise<MasterListInfo>;
 }
 
 export default requireNativeModule<NfcPassportReaderModule>('NfcPassportReader');

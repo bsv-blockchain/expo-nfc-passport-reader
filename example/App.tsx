@@ -13,6 +13,7 @@ import {
 import { File } from 'expo-file-system';
 import { useCallback, useEffect, useState } from 'react';
 
+import { fetchMasterList, type AdoptedMasterList } from './masterList';
 import { FaceLiveness, type LivenessResult } from './FaceLiveness';
 import { compareFaces, type Comparison } from './faceCompare';
 import { FacePrepError } from './faceImage';
@@ -62,6 +63,9 @@ export default function App() {
   const [comparison, setComparison] = useState<Comparison | null>(null);
   /** Stage or error text shown beside the Compare button, where it can be seen. */
   const [compareNote, setCompareNote] = useState('');
+  const [masterList, setMasterList] = useState<AdoptedMasterList | null>(null);
+  const [fetchingList, setFetchingList] = useState(false);
+  const [listNote, setListNote] = useState('');
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState('Scan the MRZ, or type the values in.');
   const [derived, setDerived] = useState<string | null>(null);
@@ -127,6 +131,10 @@ export default function App() {
       }
       return null;
     });
+    // Back to the list bundled with the app, so a reset really is a clean start.
+    // The fetched file stays in the cache; refetching overwrites it.
+    setMasterList(null);
+    setListNote('');
     setStatus('Scan the MRZ, or type the values in.');
     refreshCapabilities();
   }, [refreshCapabilities]);
@@ -209,6 +217,28 @@ export default function App() {
     }
   };
 
+  /**
+   * Fetches and adopts a newer master list.
+   *
+   * The previous list stays in use unless the new one verifies — a failure here must
+   * never leave verification worse off than it was.
+   */
+  const onFetchMasterList = async () => {
+    setFetchingList(true);
+    setListNote('');
+    try {
+      const adopted = await fetchMasterList(setListNote);
+      setMasterList(adopted);
+      setListNote(
+        `Verified: ${adopted.info.certificateCount} certificates, signed by ICAO. Using it from now on.`
+      );
+    } catch (error) {
+      setListNote(`Still using the bundled list: ${(error as Error).message}`);
+    } finally {
+      setFetchingList(false);
+    }
+  };
+
   const onRead = async () => {
     setResult(null);
     setDerived(null);
@@ -225,6 +255,9 @@ export default function App() {
         bacKey: { documentNo, birthDate, expiryDate },
         includeImages: includePhoto,
         ...(smallReads ? { maxReadAmount: 0xa0 } : {}),
+        // Omitted unless a fetched list has verified, which leaves the library on the
+        // list bundled at build time.
+        ...(masterList ? { masterListPath: masterList.path } : {}),
       });
       setResult(passport);
       setStatus('Read complete. Check the verdict below.');
@@ -296,6 +329,29 @@ export default function App() {
               <Button title="Open NFC settings" onPress={onOpenSettings} />
             ) : null}
           </View>
+        </Section>
+
+        <Section title="CSCA master list">
+          <Row
+            label="In use"
+            value={
+              masterList
+                ? `fetched — ${masterList.info.certificateCount} certificates`
+                : 'bundled with the app'
+            }
+          />
+          <Button
+            title={fetchingList ? 'Fetching…' : 'Fetch a newer signed list'}
+            onPress={onFetchMasterList}
+            disabled={fetchingList}
+          />
+          {listNote ? <Text style={styles.compareNote}>{listNote}</Text> : null}
+          <Text style={styles.muted}>
+            The bundled list is used until a fetched one verifies. A fetched list must be a
+            CMS-signed ICAO `.ml`, checked against the anchor compiled into the library —
+            so the server cannot forge one, only withhold updates. No source is configured
+            yet: set MASTER_LIST_URL in example/masterList.ts.
+          </Text>
         </Section>
 
         <Section title="MRZ">
