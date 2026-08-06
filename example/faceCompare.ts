@@ -1,5 +1,5 @@
 import { classify, embed, REFERENCE_THRESHOLD, similarity, type MatchVerdict } from './faceEmbed';
-import { prepareFace, type PreparedFace } from './faceImage';
+import { FacePrepError, prepareFace, type PreparedFace } from './faceImage';
 
 /**
  * Compares a live capture against the passport portrait, entirely on device.
@@ -29,6 +29,28 @@ export type Comparison = {
   passport: ComparisonSide;
   live: ComparisonSide;
 };
+
+/**
+ * Aligns one side, naming it in any failure.
+ *
+ * The two sides fail for quite different reasons — a chip portrait is small and often
+ * grayscale, a live capture can be badly lit or off-centre — so "which image" is the
+ * first thing worth knowing, and the stage message alone is gone by the time the error
+ * is shown.
+ */
+async function align(
+  which: string,
+  source: { uri: string } | { base64: string }
+): Promise<PreparedFace> {
+  try {
+    return await prepareFace(source);
+  } catch (error) {
+    if (error instanceof FacePrepError) {
+      throw new FacePrepError(`${which}: ${error.message}`);
+    }
+    throw error;
+  }
+}
 
 function describe(prepared: PreparedFace): ComparisonSide {
   return {
@@ -62,10 +84,10 @@ export async function compareFaces(
   // Sequential rather than parallel: both hold decoded bitmaps and run inference, and
   // the phone has less memory headroom than the convenience is worth.
   onStage('Aligning the passport portrait');
-  const passport = await prepareFace({ base64: passportBase64 });
+  const passport = await align('passport portrait', { base64: passportBase64 });
 
   onStage('Aligning the live capture');
-  const live = await prepareFace({ uri: liveUri });
+  const live = await align('live capture', { uri: liveUri });
 
   onStage('Embedding both faces');
   const score = similarity(await embed(passport.rgb), await embed(live.rgb));

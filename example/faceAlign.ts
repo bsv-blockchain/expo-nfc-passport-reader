@@ -24,16 +24,15 @@ export type Point = { x: number; y: number };
  * `alignCrop` uses exactly these coordinates. Identical to insightface's
  * `arcface_src`.
  *
- * Note the ordering is by **position in the image**, not by the subject's anatomy:
- * index 0 is the eye appearing on the left of the picture, which is the subject's
- * *right* eye. See {@link orderLandmarks}.
+ * Note the ordering is by **position in the image**, not by the subject's anatomy. See
+ * {@link orderLandmarks}, which is why that distinction matters.
  */
 export const CANONICAL_LANDMARKS: readonly Point[] = [
-  { x: 38.2946, y: 51.6963 }, // image-left eye  (subject's right)
-  { x: 73.5318, y: 51.5014 }, // image-right eye (subject's left)
+  { x: 38.2946, y: 51.6963 }, // image-left eye
+  { x: 73.5318, y: 51.5014 }, // image-right eye
   { x: 56.0252, y: 71.7366 }, // nose
-  { x: 41.5493, y: 92.3655 }, // image-left mouth corner  (subject's right)
-  { x: 70.7299, y: 92.2041 }, // image-right mouth corner (subject's left)
+  { x: 41.5493, y: 92.3655 }, // image-left mouth corner
+  { x: 70.7299, y: 92.2041 }, // image-right mouth corner
 ];
 
 /** Distance between the template's eyes, used to sanity-check recovered scale. */
@@ -50,24 +49,63 @@ export type NamedLandmarks = {
 };
 
 /**
- * Puts ML Kit's landmarks into the template's order.
+ * Puts ML Kit's landmarks into the template's order, **by geometry rather than by name**.
  *
- * **The mapping is crossed, and this is the easiest thing in the whole pipeline to
- * get wrong.** ML Kit names landmarks after the *subject*: its `leftEye` is the
- * person's left eye, which appears on the **right** of the image. The template is
- * ordered by image position. So subject-right feeds template slot 0.
+ * The names cannot be trusted. "Left eye" is ambiguous — the subject's own left eye, or
+ * the one on the left of the picture? — and ML Kit documents neither: its headers say
+ * only "The left eye." Guessing wrongly swaps the pairs, which is a *reflection*, and a
+ * similarity transform cannot represent a reflection: the fit then leaves a 22.65px
+ * residual and the crop is ruined. A device reported exactly that figure.
  *
- * Getting this backwards mirrors the face. The embedding is then garbage, but nothing
- * throws — which is why {@link fitQuality} exists.
+ * So the names are ignored. Which eye lies on the image-left is decided by handedness:
+ * going from one eye to the other and then down to the mouth turns one way for a face
+ * and the other way for its reflection, and the sign of that turn survives any rotation.
+ * Sorting by `x` would not — a head rolled past 90° puts the image-left eye on the right.
+ *
+ * What this cannot do — and nothing can — is tell a mirrored photograph from a real
+ * face; a mirrored face is geometrically still a face. It aligns cleanly and the crop is
+ * simply mirrored, which the embedding tolerates well.
  */
 export function orderLandmarks(landmarks: NamedLandmarks): Point[] {
-  return [
-    landmarks.rightEye, // subject's right eye is on the image-left
-    landmarks.leftEye,
-    landmarks.noseBase,
-    landmarks.mouthRight, // likewise for the mouth corners
-    landmarks.mouthLeft,
-  ];
+  const { noseBase } = landmarks;
+
+  // Whichever eye ordering turns the right way is the image-left-to-image-right one.
+  const mouthMiddle = midpoint(landmarks.mouthLeft, landmarks.mouthRight);
+  const [firstEye, secondEye] =
+    turn(landmarks.leftEye, landmarks.rightEye, mouthMiddle) > 0
+      ? [landmarks.leftEye, landmarks.rightEye]
+      : [landmarks.rightEye, landmarks.leftEye];
+
+  // Pair each mouth corner with the eye on its side, by position along the eye line.
+  // Ordering the eyes but not the mouth is not a reflection, so it would leave a
+  // plausible-looking residual while skewing the crop.
+  const axis = { x: secondEye.x - firstEye.x, y: secondEye.y - firstEye.y };
+  const [firstMouth, secondMouth] =
+    along(axis, landmarks.mouthLeft) <= along(axis, landmarks.mouthRight)
+      ? [landmarks.mouthLeft, landmarks.mouthRight]
+      : [landmarks.mouthRight, landmarks.mouthLeft];
+
+  return [firstEye, secondEye, noseBase, firstMouth, secondMouth];
+}
+
+/**
+ * Sign of the turn from the `a`→`b` direction towards `towards`.
+ *
+ * The 2D cross product. Positive for the template's own ordering, in image coordinates
+ * where y grows downwards.
+ */
+function turn(a: Point, b: Point, towards: Point): number {
+  const middle = midpoint(a, b);
+  return (b.x - a.x) * (towards.y - middle.y) - (b.y - a.y) * (towards.x - middle.x);
+}
+
+/** Position of a point along a direction, for ordering along the eye line. */
+function along(axis: Point, point: Point): number {
+  return axis.x * point.x + axis.y * point.y;
+}
+
+function midpoint(a: Point, b: Point): Point {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 }
 
 /**
@@ -165,9 +203,9 @@ export function invert({ a, b, tx, ty }: Similarity): Similarity {
  *
  * A similarity transform has four degrees of freedom against ten constraints, so a
  * genuine five-landmark constellation leaves a small residual — around 1–2px. A
- * mirrored one cannot be fitted and leaves roughly 20px. That gap is what makes this
- * a reliable guard against {@link orderLandmarks} being applied backwards, against a
- * mirrored capture, and against nonsense landmarks.
+ * reflected one cannot be fitted and leaves 22.65px. That gap is what makes this a
+ * reliable guard against landmarks that are not a face at all, or a constellation whose
+ * points have been paired up wrongly.
  *
  * It deliberately does **not** catch a whole-image rotation: a rotation is absorbed by
  * the transform, so use {@link rollOf} for that.

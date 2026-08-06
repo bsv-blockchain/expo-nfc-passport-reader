@@ -113,43 +113,101 @@ describe('invert', () => {
 });
 
 describe('orderLandmarks', () => {
-  // ML Kit names landmarks after the subject; the template is ordered by position in
-  // the image. A subject facing the camera has their right eye on the image-left.
-  const named: NamedLandmarks = {
-    rightEye: { x: 30, y: 50 }, // image-left
-    leftEye: { x: 70, y: 50 }, // image-right
-    noseBase: { x: 50, y: 70 },
-    mouthRight: { x: 35, y: 90 }, // image-left
-    mouthLeft: { x: 65, y: 90 }, // image-right
-  };
+  /** The template's own five points, posed, so a correct ordering fits exactly. */
+  function posedFace(rollDegrees = 0, scale = 3): Point[] {
+    const radians = (rollDegrees * Math.PI) / 180;
+    const transform = {
+      a: scale * Math.cos(radians),
+      b: scale * Math.sin(radians),
+      tx: 400,
+      ty: 300,
+    };
+    return CANONICAL_LANDMARKS.map((point) => apply(transform, point));
+  }
 
-  it('crosses subject-named landmarks into image order', () => {
-    const ordered = orderLandmarks(named);
-    expect(ordered[0]).toEqual(named.rightEye);
-    expect(ordered[1]).toEqual(named.leftEye);
-    expect(ordered[2]).toEqual(named.noseBase);
-    expect(ordered[3]).toEqual(named.mouthRight);
-    expect(ordered[4]).toEqual(named.mouthLeft);
-  });
+  /**
+   * Names a posed face the way ML Kit would under each candidate convention.
+   *
+   * Which one ML Kit actually uses is not documented in its headers, and both readings
+   * are widespread. The point of these tests is that it must not matter.
+   */
+  function nameThem(points: Point[], convention: 'subject' | 'image'): NamedLandmarks {
+    const [imageLeftEye, imageRightEye, noseBase, imageLeftMouth, imageRightMouth] = points as [
+      Point,
+      Point,
+      Point,
+      Point,
+      Point,
+    ];
+    return convention === 'subject'
+      ? {
+          // A subject facing the camera has their own left eye on the image-right.
+          rightEye: imageLeftEye,
+          leftEye: imageRightEye,
+          noseBase,
+          mouthRight: imageLeftMouth,
+          mouthLeft: imageRightMouth,
+        }
+      : {
+          leftEye: imageLeftEye,
+          rightEye: imageRightEye,
+          noseBase,
+          mouthLeft: imageLeftMouth,
+          mouthRight: imageRightMouth,
+        };
+  }
 
-  it('produces a low residual against the template, unlike the naive mapping', () => {
-    const ordered = orderLandmarks(named);
-    const correct = fitQuality(
+  function residualOf(ordered: Point[]): number {
+    return fitQuality(
       similarityTransform(ordered, CANONICAL_LANDMARKS),
       ordered,
       CANONICAL_LANDMARKS
     );
+  }
 
-    // The mistake this guards against: trusting the names and not crossing them.
-    const naive = [named.leftEye, named.rightEye, named.noseBase, named.mouthLeft, named.mouthRight];
-    const mirrored = fitQuality(
-      similarityTransform(naive, CANONICAL_LANDMARKS),
-      naive,
-      CANONICAL_LANDMARKS
-    );
+  it.each(['subject', 'image'] as const)(
+    'orders by geometry, so the %s naming convention gives the same answer',
+    (convention) => {
+      const points = posedFace();
+      expect(orderLandmarks(nameThem(points, convention))).toEqual(points);
+    }
+  );
 
-    expect(correct).toBeLessThan(5);
-    expect(mirrored).toBeGreaterThan(10);
+  it('fits the template from either convention', () => {
+    // A reflection cannot be fitted by a similarity transform and leaves 22.65px — which
+    // is exactly what a real device reported when the names were trusted and crossed the
+    // wrong way. Reading the names at all was the mistake.
+    for (const convention of ['subject', 'image'] as const) {
+      expect(residualOf(orderLandmarks(nameThem(posedFace(), convention)))).toBeLessThan(0.01);
+    }
+  });
+
+  it('survives a head roll that puts the image-left eye on the right', () => {
+    // Sorting the eyes by x would swap them here and reflect the face. Handedness —
+    // eye-line crossed with the eyes-to-mouth direction — is invariant under rotation.
+    const rolled = posedFace(100);
+    expect(rolled[0]!.x).toBeGreaterThan(rolled[1]!.x);
+    expect(orderLandmarks(nameThem(rolled, 'subject'))).toEqual(rolled);
+    expect(residualOf(orderLandmarks(nameThem(rolled, 'image')))).toBeLessThan(0.01);
+  });
+
+  it('keeps each mouth corner on the same side as its eye', () => {
+    // Ordering the eyes correctly but not the mouth is not a reflection, so the residual
+    // stays smallish and the crop is quietly skewed. Assert the pairing directly.
+    const points = posedFace(35);
+    const ordered = orderLandmarks(nameThem(points, 'image'));
+    expect(ordered[3]).toEqual(points[3]);
+    expect(ordered[4]).toEqual(points[4]);
+  });
+
+  it('cannot tell a mirrored photograph from a real face, and says so by fitting it', () => {
+    // Honest limitation: a mirrored image of a face is geometrically a face. It aligns
+    // fine; the crop is simply mirrored. ArcFace-family embeddings are trained with
+    // horizontal flips, so a mirrored live capture still compares usefully.
+    const mirrored = posedFace().map((point) => ({ x: -point.x, y: point.y }));
+    // Not 0.01: the template is very slightly asymmetric, so a mirrored fit leaves a
+    // fraction of a pixel. Nowhere near the 22.65px a genuine reflection would leave.
+    expect(residualOf(orderLandmarks(nameThem(mirrored, 'image')))).toBeLessThan(1);
   });
 });
 
