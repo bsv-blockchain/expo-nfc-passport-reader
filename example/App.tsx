@@ -44,7 +44,6 @@ export default function App() {
   const [expiryDate, setExpiryDate] = useState('');
   const [includePhoto, setIncludePhoto] = useState(true);
   const [smallReads, setSmallReads] = useState(false);
-  const [extendedMode, setExtendedMode] = useState(false);
 
   const [supported, setSupported] = useState<boolean | null>(null);
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -137,7 +136,6 @@ export default function App() {
       const passport = await readPassport({
         bacKey: { documentNo, birthDate, expiryDate },
         includeImages: includePhoto,
-        useExtendedMode: extendedMode,
         ...(smallReads ? { maxReadAmount: 0xa0 } : {}),
       });
       setResult(passport);
@@ -207,17 +205,14 @@ export default function App() {
           </View>
 
           {/*
-            Some chips stall partway through a large data group at the default
-            256-byte read — Dutch passports are a known case. 160 is the most
-            widely-compatible value; slower, but it completes.
+            Read chunk size. Larger is faster: a big DG2 read in small chunks can
+            take so many round trips that the NFC session dies before it finishes.
+            160 is the most chip-compatible value but the slowest; the library
+            defaults to 256 and falls back to 160 automatically if a chip refuses.
           */}
           <View style={styles.switchRow}>
-            <Text style={styles.label}>Conservative reads (160 bytes)</Text>
+            <Text style={styles.label}>Read chunk: {smallReads ? '160 (slow)' : '256 (default)'}</Text>
             <Switch value={smallReads} onValueChange={setSmallReads} />
-          </View>
-          <View style={styles.switchRow}>
-            <Text style={styles.label}>Extended-length APDUs</Text>
-            <Switch value={extendedMode} onValueChange={setExtendedMode} />
           </View>
 
           <View style={styles.buttonRow}>

@@ -160,24 +160,26 @@ export type ReadPassportOptions = {
    */
   masterListPath?: string;
   /**
-   * Bytes to request per read command. Defaults to the platform maximum (256).
+   * Bytes to request per read command. Defaults to 256.
    *
-   * Reduce this for chips that fail partway through a large data group — DG2
-   * especially. Not every chip honours a 256-byte read, and the failure looks
-   * like a stalled or aborted read rather than a length error. **160 (`0xA0`) is
-   * the most widely-compatible value**; some documents need it, and Dutch
-   * passports are a known example.
+   * **Larger is faster, and speed is what matters here.** A large DG2 read in
+   * small chunks needs hundreds of round trips, and the NFC session can be
+   * invalidated before the data group completes — the failure looks like
+   * `TAG_LOST` partway through DG2, and it gets worse the slower the chip. A 25KB
+   * DG2 takes roughly 160 exchanges at 160 bytes versus 100 at 256.
    *
-   * The cost is speed: more, smaller commands for the same data. Leave unset
-   * unless a specific document needs it.
+   * 160 (`0xA0`) is the most chip-compatible value and the slowest. You should not
+   * normally need to set it: at 256, a chip that refuses the larger read reports a
+   * length error and the reader drops to 160 by itself. Set it explicitly only to
+   * force the slow path for a chip that fails some other way.
    */
   maxReadAmount?: number;
   /**
    * Use extended-length APDUs.
    *
-   * Some chips expose data — long Active Authentication responses, large data
-   * groups — that does not fit the 256-byte short form. Off by default because
-   * not all readers and chips negotiate it cleanly.
+   * Only affects Active Authentication, whose response can exceed 256 bytes. Data
+   * group reads use the short form regardless, so this will **not** speed up or
+   * fix a large DG2 — use {@link maxReadAmount} for that.
    */
   useExtendedMode?: boolean;
 };

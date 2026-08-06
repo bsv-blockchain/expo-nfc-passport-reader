@@ -18,6 +18,9 @@ struct ReadPassportOptions: Record {
 }
 
 public class NfcPassportReaderModule: Module {
+  /// Bytes per READ BINARY command. See the note where this is applied.
+  private static let defaultReadAmount = 256
+
   public func definition() -> ModuleDefinition {
     Name("NfcPassportReader")
 
@@ -67,13 +70,20 @@ public class NfcPassportReaderModule: Module {
     // state bleed into the next one. JS already serialises reads.
     let reader = PassportReader(masterListURL: masterList)
 
-    // Smaller reads for chips that stall partway through a large data group. The
-    // reader only ever reduces to 0xA0 once, and allows two attempts per group, so
-    // a chip needing a smaller initial read exhausts that budget and fails —
-    // consistently, and partway through DG2.
-    if let maxReadAmount = options.maxReadAmount, maxReadAmount > 0 {
-      reader.overrideNFCDataAmountToRead(amount: maxReadAmount)
-    }
+    // Read chunk size, in bytes per READ BINARY command.
+    //
+    // The underlying reader defaults to 0xA0 (160) for maximum chip compatibility,
+    // but that makes a large DG2 take so many round trips that the CoreNFC session
+    // can be invalidated before the group finishes — the failure is "Session
+    // invalidated" partway through DG2, and it gets worse the slower the chip.
+    // A 25KB DG2 needs ~160 exchanges at 160 bytes versus ~100 at 256.
+    //
+    // 256 is therefore the better default, and it is safe: if a chip cannot handle
+    // it, the reader's own error handling catches "Wrong length"/"End of file",
+    // calls reduceDataReadingAmount() to drop back to 160, and retries. Going the
+    // other way has no such safety net — and no effect either, since 160 is
+    // already the default.
+    reader.overrideNFCDataAmountToRead(amount: options.maxReadAmount ?? Self.defaultReadAmount)
 
     // Read only what we surface, plus SOD, which Passive Authentication needs.
     // DG11 is optional per ICAO 9303 and simply absent on many documents; the
@@ -276,8 +286,38 @@ public class NfcPassportReaderModule: Module {
       return UserCanceledException()
     case .NFCNotSupported:
       return NfcUnsupportedException()
+    case .Unknown(let underlying):
+      // The reader wraps raw CoreNFC failures here, which is how a dead session
+      // surfaced as an unhelpful "Unknown error: Session invalidated".
+      return Self.mapCoreNFCError(underlying)
     default:
       return ReadFailedException(readerError.errorDescription ?? String(describing: readerError))
+    }
+  }
+
+  /// Classifies a raw CoreNFC error, which the reader otherwise passes through opaquely.
+  private static func mapCoreNFCError(_ error: Error) -> Exception {
+    guard let readerError = error as? NFCReaderError else {
+      return ReadFailedException(error.localizedDescription)
+    }
+
+    switch readerError.code {
+    case .readerTransceiveErrorSessionInvalidated,
+      .readerSessionInvalidationErrorSessionTerminatedUnexpectedly,
+      .readerSessionInvalidationErrorSystemIsBusy:
+      // The session died mid-read. On a large DG2 this is usually the session
+      // running out of time rather than the document moving, and no retry can
+      // recover it: every subsequent command fails against the dead session.
+      return SessionLostException()
+    case .readerSessionInvalidationErrorSessionTimeout:
+      return TimeoutException()
+    case .readerSessionInvalidationErrorUserCanceled:
+      return UserCanceledException()
+    case .readerTransceiveErrorTagConnectionLost, .readerTransceiveErrorTagResponseError,
+      .readerTransceiveErrorRetryExceeded:
+      return TagLostException()
+    default:
+      return ReadFailedException(readerError.localizedDescription)
     }
   }
 
@@ -314,6 +354,13 @@ internal final class InvalidMrzKeyException: Exception {
 internal final class TagLostException: Exception {
   override var code: String { "TAG_LOST" }
   override var reason: String { "Lost contact with the document before the read completed." }
+}
+
+internal final class SessionLostException: Exception {
+  override var code: String { "TAG_LOST" }
+  override var reason: String {
+    "The NFC session ended before the read finished. Hold the document still against the phone; if it keeps happening on the same document, its photo may be too large to read in one session."
+  }
 }
 
 internal final class TimeoutException: Exception {
