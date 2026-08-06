@@ -1,6 +1,7 @@
 import FaceDetection, { type Face } from '@react-native-ml-kit/face-detection';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { File } from 'expo-file-system';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -42,6 +43,45 @@ const PROBLEM_HINTS: Record<FrameProblem, string> = {
   'face-too-small': 'Move closer to the camera.',
   'face-turned-away': 'Look towards the camera.',
 };
+
+/**
+ * Long edge to reduce captures to before detection.
+ *
+ * A full-resolution selfie is ~12MP, which is far more than the detector needs and slow
+ * to move around. It also keeps every frame well inside ML Kit's limits.
+ */
+const DETECT_LONG_EDGE = 1200;
+
+/** Consecutive faceless frames before the permissive probe runs, once. */
+const PROBE_AFTER_MISSES = 5;
+
+/**
+ * Re-encodes a capture so EXIF orientation is baked into the pixels, and shrinks it.
+ *
+ * This is not optional. `[UIImage imageWithData:]` carries EXIF orientation into the
+ * `UIImage`, and ML Kit's detector is not rotation-invariant — a sideways or mirrored
+ * front-camera frame yields **no face at all**, which is exactly what was happening.
+ * `ImageManipulator` applies its orientation transformer unconditionally on iOS and goes
+ * through Glide on Android, so afterwards the pixels are upright either way.
+ *
+ * The result is also what gets handed on for the comparison, so both paths see the same
+ * upright image.
+ */
+async function normaliseCapture(
+  uri: string,
+  width: number,
+  height: number
+): Promise<{ uri: string; width: number; height: number }> {
+  const context = ImageManipulator.manipulate(uri);
+  const longEdge = Math.max(width, height);
+  if (longEdge > DETECT_LONG_EDGE) {
+    const scale = DETECT_LONG_EDGE / longEdge;
+    context.resize({ width: Math.round(width * scale), height: Math.round(height * scale) });
+  }
+  const rendered = await context.renderAsync();
+  const saved = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.9 });
+  return { uri: saved.uri, width: saved.width, height: saved.height };
+}
 
 /** Formats a value ML Kit may not have computed. */
 function fmt(value: number | undefined, digits = 0): string {
@@ -107,6 +147,9 @@ export function FaceLiveness({
   // needing a re-render, and because it owns a file that must be cleaned up.
   const best = useRef<{ result: LivenessResult; score: number } | null>(null);
   const settled = useRef(false);
+  /** Consecutive frames with no face, used to trigger the one-off probe. */
+  const misses = useRef(0);
+  const [probe, setProbe] = useState('');
 
   useEffect(() => {
     active.current = true;
@@ -124,6 +167,7 @@ export function FaceLiveness({
   }, []);
 
   const attempt = useCallback(async (): Promise<boolean> => {
+    let rawUri: string | undefined;
     let uri: string | undefined;
     let keep = false;
 
@@ -132,12 +176,16 @@ export function FaceLiveness({
         quality: 0.7,
         shutterSound: false,
       });
-      uri = photo?.uri;
+      rawUri = photo?.uri;
       if (!photo?.uri || !photo.width || !photo.height) {
         return false;
       }
 
-      const faces = await FaceDetection.detect(photo.uri, {
+      // Orientation must be baked in before the detector sees it — see normaliseCapture.
+      const normalised = await normaliseCapture(photo.uri, photo.width, photo.height);
+      uri = normalised.uri;
+
+      const faces = await FaceDetection.detect(normalised.uri, {
         landmarkMode: 'all',
         classificationMode: 'all',
         performanceMode: 'accurate',
@@ -146,13 +194,14 @@ export function FaceLiveness({
       if (!active.current) {
         return false;
       }
-      setCaptureAspect(photo.width / photo.height);
+      setCaptureAspect(normalised.width / normalised.height);
 
       // Report the raw facts every frame. Without this a stall is indistinguishable
       // from a crash, and the cause has to be guessed.
       const biggest = faces[0];
       setDetail(
-        `${photo.width}x${photo.height} · ${faces.length} face(s)` +
+        `raw ${photo.width}x${photo.height} → ${normalised.width}x${normalised.height}` +
+          ` · ${faces.length} face(s)` +
           (biggest
             ? ` · box ${Math.round(biggest.frame.width)}px (${(
                 (biggest.frame.width / Math.min(photo.width, photo.height)) *
@@ -166,11 +215,30 @@ export function FaceLiveness({
             : '')
       );
 
-      const problem = frameProblem(faces, photo.width, photo.height);
+      const problem = frameProblem(faces, normalised.width, normalised.height);
       if (problem) {
         setHint(PROBLEM_HINTS[problem]);
+
+        // If nothing is being found at all, probe once with the least demanding options.
+        // A face appearing here but not above means the strict options are at fault
+        // rather than the image, which is otherwise indistinguishable from outside.
+        if (problem === 'no-face') {
+          misses.current += 1;
+          if (misses.current === PROBE_AFTER_MISSES) {
+            const permissive = await FaceDetection.detect(normalised.uri, {
+              performanceMode: 'fast',
+              minFaceSize: 0.05,
+            });
+            setProbe(
+              permissive.length > 0
+                ? `probe: fast mode found ${permissive.length} — the strict options are the problem`
+                : 'probe: fast mode also found none — the image is the problem, not the options'
+            );
+          }
+        }
         return false;
       }
+      misses.current = 0;
 
       const face = faces[0]!;
 
@@ -188,7 +256,12 @@ export function FaceLiveness({
         discard(best.current?.result.uri);
         best.current = {
           score,
-          result: { uri: photo.uri, face, imageWidth: photo.width, imageHeight: photo.height },
+          result: {
+            uri: normalised.uri,
+            face,
+            imageWidth: normalised.width,
+            imageHeight: normalised.height,
+          },
         };
         keep = true;
       }
@@ -229,7 +302,9 @@ export function FaceLiveness({
       onPassed(chosen.result);
       return true;
     } finally {
-      // The retained best frame is owned by `best`/the caller; everything else goes.
+      // The raw capture is never retained; the normalised one is, when it is the best so
+      // far, in which case `best` owns it.
+      discard(rawUri);
       if (!keep) {
         discard(uri);
       }
@@ -321,6 +396,7 @@ export function FaceLiveness({
           {ready ? `Checking — ${frames} frame(s)` : 'Starting camera…'}
         </Text>
         <Text style={styles.diagnostic}>{detail || 'no frame analysed yet'}</Text>
+        {probe ? <Text style={styles.diagnostic}>{probe}</Text> : null}
         <Text style={styles.tip}>
           A photograph of a face cannot pass: each step needs a real change of
           expression or pose.
