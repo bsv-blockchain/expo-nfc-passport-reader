@@ -169,7 +169,43 @@ store JPEG2000, which React Native cannot render; it is transcoded for you.
 | `openNfcSettings()` | Android opens the settings screen. Resolves `false` on iOS, which has none. |
 | `addTagDiscoveredListener(cb)` | **Android only.** Returns an inert subscription on iOS, so you need no platform branch. |
 | `addNfcStateChangedListener(cb)` | **Android only.** Same. |
+| `parseMrz`, `findMrz` | Parse MRZ text into a validated `bacKey`. `findMrz` locates the rows inside noisy OCR output. Both verify every check digit and repair common misreads. |
 | `deriveBacCredentials`, `mrzCheckDigit`, `toMrzDate`, `fromMrzDate` | MRZ helpers, exported for testing and for building your own scan flows. |
+
+## Troubleshooting
+
+### A read fails partway through, usually around 80%
+
+Symptom: `TAG_LOST`, with a message about the session ending, consistently at
+roughly the same point in a read that is slower than usual on other documents.
+
+Cause: DG2 (the portrait) is the largest data group — 20–30KB is normal — and it
+is fetched in chunks. Too small a chunk means hundreds of secure-messaged round
+trips, and on a slow chip the NFC session can be invalidated before the group
+finishes. It fails in the largest group, at a similar point each time.
+
+This is why `maxReadAmount` defaults to 256 rather than the 160 the underlying
+iOS reader prefers: ~100 exchanges instead of ~160 for the same photo.
+Chips that cannot handle 256 answer with a length error, and the reader drops to
+160 and retries by itself, so the larger default costs nothing in compatibility.
+
+If you still hit it on a specific document, in order:
+
+1. Confirm size is the variable — read with `includeImages: false`. If DG1, DG11
+   and the SOD complete fine, it is the portrait.
+2. Keep the document still. A slow read has less margin for RF interruption.
+3. Only then try `maxReadAmount: 160`, which is slower but occasionally suits a
+   chip that misbehaves at 256 without reporting a length error.
+
+`useExtendedMode` will **not** help here — it only affects Active Authentication.
+
+### `passportCorrectlySigned` is false on a document you know is genuine
+
+Either no CSCA master list is bundled (the default — see
+[`scripts/build-master-list.md`](scripts/build-master-list.md)), or the list
+predates the issuer rotating its CSCA. Check `verification.errors` for which.
+`passportDataNotTampered` and `documentSigningCertificateVerified` remain
+meaningful without a list.
 
 ### Platform differences that are real, not oversights
 
