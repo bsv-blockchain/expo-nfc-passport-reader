@@ -50,13 +50,24 @@ function describe(prepared: PreparedFace): ComparisonSide {
  */
 export async function compareFaces(
   passportBase64: string,
-  liveUri: string
+  liveUri: string,
+  /**
+   * Called as each stage begins.
+   *
+   * Reported because these stages take seconds on a phone — decoding JPEG in pure JS,
+   * then two inferences — and without it a slow stage is indistinguishable from a hang.
+   */
+  onStage: (stage: string) => void = () => {}
 ): Promise<Comparison> {
   // Sequential rather than parallel: both hold decoded bitmaps and run inference, and
   // the phone has less memory headroom than the convenience is worth.
+  onStage('Aligning the passport portrait');
   const passport = await prepareFace({ base64: passportBase64 });
+
+  onStage('Aligning the live capture');
   const live = await prepareFace({ uri: liveUri });
 
+  onStage('Embedding both faces');
   const score = similarity(await embed(passport.rgb), await embed(live.rgb));
 
   return {

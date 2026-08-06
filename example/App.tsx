@@ -60,6 +60,8 @@ export default function App() {
   const [selfTest, setSelfTest] = useState<CheckResult[]>([]);
   const [comparing, setComparing] = useState(false);
   const [comparison, setComparison] = useState<Comparison | null>(null);
+  /** Stage or error text shown beside the Compare button, where it can be seen. */
+  const [compareNote, setCompareNote] = useState('');
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState('Scan the MRZ, or type the values in.');
   const [derived, setDerived] = useState<string | null>(null);
@@ -116,6 +118,7 @@ export default function App() {
       if (previous) discardFile(previous.uri);
       return null;
     });
+    setCompareNote('');
     setComparison((previous) => {
       // Same for the two aligned crops the comparison rendered.
       if (previous) {
@@ -158,21 +161,36 @@ export default function App() {
 
   /** Compares the live capture with the passport portrait, on device. */
   const onCompare = useCallback(async () => {
-    if (!result?.originalFacePhoto || !liveness) return;
+    if (!result?.originalFacePhoto) {
+      setCompareNote('No passport portrait — read a passport with images enabled.');
+      return;
+    }
+    if (!liveness) {
+      setCompareNote('No live capture — run the liveness check first.');
+      return;
+    }
+
     setComparing(true);
     setComparison(null);
+    setCompareNote('Starting…');
     try {
-      const outcome = await compareFaces(result.originalFacePhoto, liveness.uri);
+      const outcome = await compareFaces(result.originalFacePhoto, liveness.uri, setCompareNote);
       setComparison(outcome);
+      setCompareNote('');
       setStatus(`Similarity ${outcome.score.toFixed(3)} — ${outcome.verdict}.`);
     } catch (error) {
-      // A refused alignment is deliberately not reported as a low score: an untrustworthy
-      // crop would otherwise be indistinguishable from two genuinely different people.
-      setStatus(
+      // Reported next to the button, not only in the status line at the top of the
+      // screen: with the page scrolled to the comparison, a status update up there is
+      // invisible and the button looks like it did nothing.
+      //
+      // A refused alignment is deliberately not reported as a low score — an
+      // untrustworthy crop would be indistinguishable from two different people.
+      const message =
         error instanceof FacePrepError
           ? `Could not compare: ${error.message}`
-          : `Comparison failed: ${(error as Error).message}`
-      );
+          : `Comparison failed: ${(error as Error).name}: ${(error as Error).message}`;
+      setCompareNote(message);
+      setStatus(message);
     } finally {
       setComparing(false);
     }
@@ -421,6 +439,8 @@ export default function App() {
                       disabled={comparing}
                     />
                   ) : null}
+                  {comparing ? <ActivityIndicator /> : null}
+                  {compareNote ? <Text style={styles.compareNote}>{compareNote}</Text> : null}
                   {comparison ? <ComparisonView comparison={comparison} /> : null}
                 </>
               ) : (
@@ -661,6 +681,7 @@ const styles = StyleSheet.create({
     color: '#333',
   },
   photo: { width: 120, height: 150, borderRadius: 6, resizeMode: 'cover' },
+  compareNote: { fontSize: 12, color: '#b35900' },
   debugRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
   debugText: { flex: 1, gap: 2 },
   checkDetail: { flexShrink: 1, textAlign: 'right' },
