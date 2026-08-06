@@ -172,22 +172,37 @@ describe('smile', () => {
 });
 
 describe('head pose', () => {
-  it('turnLeft completes on turn then return to centre', () => {
-    expect(run('turnLeft', [{}, { rotationY: 30 }, { rotationY: 2 }])).toBe(true);
+  // ML Kit reports a **negative** rotationY for a turn towards the subject's own left.
+  // This sign was measured on a device, because neither ML Kit nor the wrapper documents
+  // it — and getting it backwards is invisible in code review: the challenge still looks
+  // correct, it just refuses to advance until you turn the way it did not ask.
+  const OWN_LEFT = -30;
+  const OWN_RIGHT = 30;
+
+  it('turnLeft completes on a turn to the subject own left, then back to centre', () => {
+    expect(run('turnLeft', [{}, { rotationY: OWN_LEFT }, { rotationY: 2 }])).toBe(true);
   });
 
   it('turnLeft does not accept a turn the other way', () => {
-    expect(run('turnLeft', [{}, { rotationY: -30 }, { rotationY: 2 }])).toBe(false);
+    expect(run('turnLeft', [{}, { rotationY: OWN_RIGHT }, { rotationY: 2 }])).toBe(false);
   });
 
   it('turnRight completes on the opposite rotation', () => {
-    expect(run('turnRight', [{}, { rotationY: -30 }, { rotationY: 2 }])).toBe(true);
+    expect(run('turnRight', [{}, { rotationY: OWN_RIGHT }, { rotationY: 2 }])).toBe(true);
+  });
+
+  it('turnRight does not accept a turn the other way', () => {
+    expect(run('turnRight', [{}, { rotationY: OWN_LEFT }, { rotationY: 2 }])).toBe(false);
   });
 
   it('does not complete for a photo held permanently at an angle', () => {
-    expect(run('turnLeft', [{ rotationY: 30 }, { rotationY: 30 }, { rotationY: 30 }])).toBe(
-      false
-    );
+    expect(
+      run('turnLeft', [
+        { rotationY: OWN_LEFT },
+        { rotationY: OWN_LEFT },
+        { rotationY: OWN_LEFT },
+      ])
+    ).toBe(false);
   });
 
   it('nod completes on tilt down then return', () => {

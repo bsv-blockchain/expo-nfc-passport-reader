@@ -175,10 +175,16 @@ export function advanceChallenge(state: ChallengeState, face: Face): ChallengeSt
 
     case 'turnLeft':
     case 'turnRight': {
-      // ML Kit's rotationY is positive when the head turns towards the subject's
-      // left, which is screen-right in a mirrored selfie view.
+      // ML Kit reports **negative** rotationY when the head turns towards the subject's
+      // own left. Measured on device, not read from a specification: neither ML Kit's
+      // headers nor the React Native wrapper state the sign, and assuming it produced a
+      // challenge that only advanced when you turned the way it had not asked.
+      //
+      // The prompts mean the subject's own left and right. That also matches the mirrored
+      // selfie preview, where turning to your own left looks like turning towards the
+      // left of the screen — the mirroring cancels out, so both readings agree.
       const yaw = rotation(face.rotationY);
-      const turned = state.kind === 'turnLeft' ? yaw > TURNED : yaw < -TURNED;
+      const turned = state.kind === 'turnLeft' ? yaw < -TURNED : yaw > TURNED;
       if (state.phase === 'awaiting-action') {
         return turned ? { ...state, phase: 'action-seen' } : state;
       }
