@@ -335,6 +335,32 @@ export function resample(
   return { width, height, data, channels: 3 };
 }
 
+/**
+ * Mirrors an RGB buffer left-to-right.
+ *
+ * Used to embed a face both ways round, which makes the comparison independent of
+ * whether a capture was mirrored — a question no geometry can answer, since a mirrored
+ * face is still a face. See `embedBothWays`.
+ */
+export function flipHorizontal(rgb: Uint8Array, width: number, height: number): Uint8Array {
+  if (rgb.length !== width * height * 3) {
+    throw new Error(`Expected ${width * height * 3} RGB bytes, received ${rgb.length}`);
+  }
+
+  const flipped = new Uint8Array(rgb.length);
+  for (let y = 0; y < height; y++) {
+    const row = y * width * 3;
+    for (let x = 0; x < width; x++) {
+      const from = row + x * 3;
+      const to = row + (width - 1 - x) * 3;
+      flipped[to] = rgb[from]!;
+      flipped[to + 1] = rgb[from + 1]!;
+      flipped[to + 2] = rgb[from + 2]!;
+    }
+  }
+  return flipped;
+}
+
 /** Mean absolute difference per channel between two equally sized buffers, 0-255. */
 export function meanAbsoluteDifference(a: Uint8Array, b: Uint8Array): number {
   if (a.length !== b.length) {

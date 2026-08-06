@@ -526,7 +526,7 @@ function Verdict({ result }: { result: PassportResult }) {
  * are shown because a glance at them is the fastest way to spot an alignment problem.
  */
 function ComparisonView({ comparison }: { comparison: Comparison }) {
-  const { score, verdict, referenceThreshold, passport, live } = comparison;
+  const { score, verdict, referenceThreshold, orientation, passport, live } = comparison;
   const tone =
     verdict === 'match' ? styles.ok : verdict === 'no-match' ? styles.warn : styles.muted;
 
@@ -542,12 +542,18 @@ function ComparisonView({ comparison }: { comparison: Comparison }) {
 
       <View style={styles.debugRow}>
         {[
-          { label: 'Passport', side: passport },
-          { label: 'Live', side: live },
-        ].map(({ label, side }) => (
+          { label: 'Passport', side: passport, mirror: false },
+          { label: 'Live (mirrored)', side: live, mirror: true },
+        ].map(({ label, side, mirror }) => (
           <View key={label} style={styles.debugText}>
             <Text style={styles.label}>{label}</Text>
-            <Image source={{ uri: side.previewUri }} style={styles.alignedFace} />
+            <Image
+              source={{ uri: side.previewUri }}
+              // Shown mirrored because that is how you saw yourself while the camera was
+              // open, and an unmirrored self-portrait reads as wrong to its own subject.
+              // Only the display is flipped; the score below is computed both ways round.
+              style={[styles.alignedFace, mirror ? styles.mirrored : null]}
+            />
             <Text style={styles.mono}>
               fit {side.residual.toFixed(1)}px{'\n'}
               scale {side.scale.toFixed(2)}×{'\n'}
@@ -560,10 +566,15 @@ function ComparisonView({ comparison }: { comparison: Comparison }) {
         Both crops should show an upright, centred face filling the frame. If they do
         not, the alignment is wrong and the score means nothing.
       </Text>
+      <Text style={styles.mono}>
+        live as captured {orientation.asCaptured.toFixed(3)} · live mirrored{' '}
+        {orientation.mirrored.toFixed(3)}
+      </Text>
       <Text style={styles.muted}>
-        The live crop is not mirrored, so it will look flipped compared with the camera
-        preview — iOS mirrors a front-camera preview but not the photo it takes. That is
-        the right way round: the passport portrait is an unmirrored photograph too.
+        The score above averages both orientations, so it does not matter that iOS mirrors
+        a front-camera preview but not the photo it takes. These two are the unaveraged
+        halves: near-equal means orientation is a non-issue, and a persistent gap would
+        mean one of the two images is flipped relative to the other.
       </Text>
     </View>
   );
@@ -691,4 +702,5 @@ const styles = StyleSheet.create({
   debugText: { flex: 1, gap: 2 },
   checkDetail: { flexShrink: 1, textAlign: 'right' },
   alignedFace: { width: 112, height: 112, borderRadius: 4, backgroundColor: '#eee' },
+  mirrored: { transform: [{ scaleX: -1 }] },
 });

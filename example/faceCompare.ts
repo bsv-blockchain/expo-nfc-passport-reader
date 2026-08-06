@@ -1,4 +1,10 @@
-import { classify, embed, REFERENCE_THRESHOLD, similarity, type MatchVerdict } from './faceEmbed';
+import {
+  classify,
+  embedBothWays,
+  REFERENCE_THRESHOLD,
+  similarity,
+  type MatchVerdict,
+} from './faceEmbed';
 import { FacePrepError, prepareFace, type PreparedFace } from './faceImage';
 
 /**
@@ -26,6 +32,14 @@ export type Comparison = {
   verdict: MatchVerdict;
   /** OpenCV Zoo's LFW-calibrated figure, for context only. */
   referenceThreshold: number;
+  /**
+   * The same comparison with the live crop each way round, before the two were averaged.
+   *
+   * Kept visible rather than hidden: if `mirrored` were reliably the higher of the two,
+   * the capture orientation really would disagree with the passport photograph, and the
+   * pipeline should be changed rather than papered over.
+   */
+  orientation: { asCaptured: number; mirrored: number };
   passport: ComparisonSide;
   live: ComparisonSide;
 };
@@ -90,12 +104,21 @@ export async function compareFaces(
   const live = await align('live capture', { uri: liveUri });
 
   onStage('Embedding both faces');
-  const score = similarity(await embed(passport.rgb), await embed(live.rgb));
+  const passportFace = await embedBothWays(passport.rgb);
+  const liveFace = await embedBothWays(live.rgb);
+
+  const score = similarity(passportFace.combined, liveFace.combined);
 
   return {
     score,
     verdict: classify(score),
     referenceThreshold: REFERENCE_THRESHOLD,
+    // Both against the passport as it is: a chip portrait is never mirrored, so it is
+    // the fixed reference the live capture's orientation is measured against.
+    orientation: {
+      asCaptured: similarity(passportFace.asIs, liveFace.asIs),
+      mirrored: similarity(passportFace.asIs, liveFace.mirrored),
+    },
     passport: describe(passport),
     live: describe(live),
   };

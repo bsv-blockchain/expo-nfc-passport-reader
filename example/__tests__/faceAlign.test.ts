@@ -3,6 +3,7 @@ import {
   CANONICAL_EYE_DISTANCE,
   CANONICAL_LANDMARKS,
   fitQuality,
+  flipHorizontal,
   invert,
   orderLandmarks,
   rollOf,
@@ -208,6 +209,27 @@ describe('orderLandmarks', () => {
     // Not 0.01: the template is very slightly asymmetric, so a mirrored fit leaves a
     // fraction of a pixel. Nowhere near the 22.65px a genuine reflection would leave.
     expect(residualOf(orderLandmarks(nameThem(mirrored, 'image')))).toBeLessThan(1);
+  });
+});
+
+describe('flipHorizontal', () => {
+  /** Two rows of three pixels, each pixel a distinct triple. */
+  const rows = new Uint8Array([
+    1, 2, 3, 10, 20, 30, 100, 110, 120, 4, 5, 6, 40, 50, 60, 130, 140, 150,
+  ]);
+
+  it('reverses each row without disturbing the channels', () => {
+    expect(Array.from(flipHorizontal(rows, 3, 2))).toEqual([
+      100, 110, 120, 10, 20, 30, 1, 2, 3, 130, 140, 150, 40, 50, 60, 4, 5, 6,
+    ]);
+  });
+
+  it('is its own inverse', () => {
+    expect(flipHorizontal(flipHorizontal(rows, 3, 2), 3, 2)).toEqual(rows);
+  });
+
+  it('rejects a buffer that is not the stated size', () => {
+    expect(() => flipHorizontal(rows, 4, 2)).toThrow(/expected/i);
   });
 });
 

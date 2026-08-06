@@ -1,6 +1,8 @@
 import { Asset } from 'expo-asset';
 import { InferenceSession, Tensor } from 'onnxruntime-react-native';
 
+import { flipHorizontal } from './faceAlign';
+
 /**
  * SFace face embedding, run on device.
  *
@@ -171,6 +173,45 @@ export async function embed(rgb: Uint8Array): Promise<Float32Array> {
   }
 
   return normalise(raw);
+}
+
+/** One face embedded both ways round. */
+export type FaceEmbedding = {
+  /** The crop as it was captured. */
+  asIs: Float32Array;
+  /** The crop mirrored left-to-right. */
+  mirrored: Float32Array;
+  /** Both averaged. Compare with this one. */
+  combined: Float32Array;
+};
+
+/**
+ * Embeds an aligned crop and its mirror image, and averages the two.
+ *
+ * This exists because "is the capture mirrored?" is unanswerable and shouldn't have to
+ * be answered. A mirrored face is geometrically still a face, so the alignment cannot
+ * tell; iOS mirrors a front-camera preview but not the photo it takes, so the naive
+ * expectation is wrong; and a passport portrait is never mirrored. Averaging the two
+ * orientations makes the comparison independent of the question — the same horizontal-flip
+ * augmentation the ArcFace family is trained and evaluated with.
+ *
+ * The cost is one extra inference per face, which is milliseconds. It leaves
+ * {@link asIs} and {@link mirrored} available so the question stays *visible*: if the
+ * mirrored pairing consistently scored higher, a capture really would be flipped.
+ *
+ * Note this shifts scores slightly relative to {@link REFERENCE_THRESHOLD}, which was
+ * measured without augmentation. One more reason it is documentation, not a boundary.
+ */
+export async function embedBothWays(rgb: Uint8Array): Promise<FaceEmbedding> {
+  const asIs = await embed(rgb);
+  const mirrored = await embed(flipHorizontal(rgb, FACE_SIZE, FACE_SIZE));
+
+  const sum = new Float32Array(asIs.length);
+  for (let index = 0; index < sum.length; index++) {
+    sum[index] = asIs[index]! + mirrored[index]!;
+  }
+
+  return { asIs, mirrored, combined: normalise(sum) };
 }
 
 /**
