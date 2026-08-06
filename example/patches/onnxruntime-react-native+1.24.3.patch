@@ -1,0 +1,21 @@
+diff --git a/node_modules/onnxruntime-react-native/android/build.gradle b/node_modules/onnxruntime-react-native/android/build.gradle
+index 41b4359..f384b15 100644
+--- a/node_modules/onnxruntime-react-native/android/build.gradle
++++ b/node_modules/onnxruntime-react-native/android/build.gradle
+@@ -247,10 +247,12 @@ dependencies {
+     extractLibs "com.microsoft.onnxruntime:onnxruntime-android:latest.integration@aar"
+   }
+ 
+-  if (VersionNumber.parse(REACT_NATIVE_VERSION) < VersionNumber.parse("0.71")) {
+-    extractLibs "com.facebook.fbjni:fbjni:+:headers"
+-    extractLibs "com.facebook.fbjni:fbjni:+"
+-  }
++  // Patched: this branch bundled fbjni for React Native < 0.71 and used
++  // org.gradle.util.VersionNumber, which Gradle 9 removed — so merely *evaluating* it
++  // failed the build with "Could not get unknown property 'VersionNumber'". React
++  // Native here is 0.86, so the branch was dead code that could never have been taken.
++  // Removed rather than rewritten: a version comparison whose only purpose is to guard
++  // an unreachable case is not worth keeping alive.
+ 
+   // By default it will just include onnxruntime full aar package
+   if (ortExtensionsEnabled) {

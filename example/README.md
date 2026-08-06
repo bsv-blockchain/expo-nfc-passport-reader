@@ -38,6 +38,25 @@ export JAVA_HOME=/path/to/jdk-21
 npx expo run:android --device
 ```
 
+Android also needs a **patch to `onnxruntime-react-native`**, applied
+automatically by `patch-package` on install. Upstream's `android/build.gradle`
+calls `org.gradle.util.VersionNumber`, which **Gradle 9 removed**, so the build
+failed while merely *evaluating* the file:
+
+```
+Could not get unknown property 'VersionNumber' for object of type
+  org.gradle.api.internal.artifacts.dsl.dependencies.DefaultDependencyHandler
+```
+
+The branch it guarded only applied to React Native < 0.71 — dead code at 0.86 — so
+the patch deletes it. Worth knowing that this failure also **cascaded**: it made
+`:expo` fail with an unrelated-looking `SoftwareComponent with name 'release' not
+found`, which disappeared once the real cause was fixed. Chase the first failure,
+not the strangest one.
+
+If you bump `onnxruntime-react-native`, the patch will refuse to apply and say so.
+Check whether upstream has fixed it before re-cutting the patch.
+
 ## What the screen does
 
 | Section | Exercises |
