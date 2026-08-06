@@ -2,6 +2,8 @@ import {
   apply,
   CANONICAL_LANDMARKS,
   fitQuality,
+  meanAbsoluteDifference,
+  resample,
   similarityTransform,
   warpFace,
   type DecodedImage,
@@ -147,15 +149,39 @@ export async function runSelfTest(): Promise<CheckResult[]> {
     `same input scores ${similarity(base, repeat).toFixed(6)} (weak test: every silent bug passes it)`
   );
 
-  // 5. **The test that proves alignment works.** The same face at a different scale and
-  //    rotation must embed to nearly the same vector, because alignment should cancel
-  //    both. Without a working warp this collapses.
-  const rotated = warpFace(image, syntheticLandmarks(400, 1.4, 12), FACE_SIZE);
-  const rotatedScore = similarity(base, await embed(rotated.rgb));
+  // 5. **The test that proves alignment works.**
+  //
+  //    The source image *and* its landmarks are transformed by the same rotation and
+  //    scale. The aligned crop must come out unchanged, because that is precisely what
+  //    "alignment cancels pose" means, and the embedding must therefore match.
+  //
+  //    Transforming only the landmarks — which an earlier version of this check did —
+  //    samples a different region of the same picture. That is a different question, and
+  //    it fails even when the warp is perfectly correct.
+  const CANVAS = 900;
+  const pose = (() => {
+    const radians = (14 * Math.PI) / 180;
+    const scale = 0.8;
+    const base = { a: scale * Math.cos(radians), b: scale * Math.sin(radians), tx: 0, ty: 0 };
+    const middle = apply(base, { x: 200, y: 200 });
+    return { ...base, tx: CANVAS / 2 - middle.x, ty: CANVAS / 2 - middle.y };
+  })();
+
+  const posed = warpFace(
+    resample(image, pose, CANVAS, CANVAS),
+    landmarks.map((point) => apply(pose, point)),
+    FACE_SIZE
+  );
+  const pixelDrift = meanAbsoluteDifference(
+    warpFace(image, landmarks, FACE_SIZE).rgb,
+    posed.rgb
+  );
+  const posedScore = similarity(base, await embed(posed.rgb));
   record(
     'Alignment cancels pose and scale',
-    rotatedScore > 0.9,
-    `same face at 0.7× and +12° scores ${rotatedScore.toFixed(4)} (want >0.9)`
+    pixelDrift < 12 && posedScore > 0.9,
+    `source rotated 14° and scaled 0.8×: crop drift ${pixelDrift.toFixed(1)}/255, ` +
+      `embedding ${posedScore.toFixed(4)} (want drift <12, score >0.9)`
   );
 
   // 6. Discrimination: a different synthetic face must not score like a match. If this

@@ -8,6 +8,8 @@ import {
   rollOf,
   scaleOf,
   similarityTransform,
+  meanAbsoluteDifference,
+  resample,
   warpFace,
   type DecodedImage,
   type NamedLandmarks,
@@ -240,5 +242,94 @@ describe('warpFace', () => {
 
   it('rejects the wrong number of landmarks', () => {
     expect(() => warpFace(ramp(100, 100), centred.slice(0, 3), 112)).toThrow(/5 landmarks/);
+  });
+});
+
+describe('alignment invariance — the property the whole approach rests on', () => {
+  /** Structured, asymmetric content so a mis-sampled region is visible. */
+  function scene(size: number): DecodedImage {
+    const data = new Uint8Array(size * size * 3);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const offset = (y * size + x) * 3;
+        data[offset] = (x * 3 + y) % 256;
+        data[offset + 1] = (x * 7) % 256;
+        data[offset + 2] = (y * 5) % 256;
+      }
+    }
+    return { width: size, height: size, data, channels: 3 };
+  }
+
+  const SIZE = 500;
+  /**
+   * Canvas for the transformed copy.
+   *
+   * Larger than the source, and the transform re-centres into it, so a rotated image
+   * is not clipped at the edges. Without this the test fails at large angles for a
+   * reason that has nothing to do with the warp: the corners fall outside the canvas,
+   * so the two crops genuinely differ.
+   */
+  const CANVAS = 900;
+
+  /** Landmarks placed on the scene at twice template scale. */
+  const placed: Point[] = CANONICAL_LANDMARKS.map((point) => ({
+    x: point.x * 2 + 140,
+    y: point.y * 2 + 140,
+  }));
+
+  /** A transform that maps the source's centre to the larger canvas's centre. */
+  function centred(scale: number, degrees: number) {
+    const base = make(scale, degrees, 0, 0);
+    const middle = SIZE / 2;
+    const mapped = apply(base, { x: middle, y: middle });
+    return { ...base, tx: CANVAS / 2 - mapped.x, ty: CANVAS / 2 - mapped.y };
+  }
+
+  it.each([
+    ['rotation', centred(1, 13)],
+    ['downscale', centred(0.75, 0)],
+    ['upscale', centred(1.4, 0)],
+    ['rotation + scale', centred(0.75, 13)],
+    ['large rotation', centred(1, -35)],
+    ['large rotation + downscale', centred(0.6, 40)],
+  ])(
+    'produces the same aligned crop when the source undergoes %s',
+    (_label, transform) => {
+      // Transform the image AND its landmarks by the same thing. The aligned output
+      // must not change — that is exactly what "alignment cancels pose" means.
+      //
+      // The source image must be transformed too. Moving only the landmarks samples a
+      // different region of the same picture, which is a different question entirely
+      // and fails even for correct code.
+      const image = scene(SIZE);
+      const before = warpFace(image, placed, 112);
+
+      const moved = resample(image, transform, CANVAS, CANVAS);
+      const movedLandmarks = placed.map((point) => apply(transform, point));
+      const after = warpFace(moved, movedLandmarks, 112);
+
+      // Two resampling passes against one, so a few levels of difference is expected;
+      // a wrong transform direction or a mirrored mapping would be far larger.
+      expect(meanAbsoluteDifference(before.rgb, after.rgb)).toBeLessThan(12);
+    }
+  );
+
+  it('reports a scale that tracks the source face size', () => {
+    const image = scene(SIZE);
+    const half = centred(0.5, 0);
+    const shrunk = resample(image, half, CANVAS, CANVAS);
+    const shrunkLandmarks = placed.map((point) => apply(half, point));
+
+    const before = warpFace(image, placed, 112).report.scale;
+    const after = warpFace(shrunk, shrunkLandmarks, 112).report.scale;
+    // Half-size source face needs twice the magnification to reach 112px.
+    expect(after).toBeCloseTo(before * 2, 2);
+  });
+
+  it('detects a mirrored source, which must not look like a valid alignment', () => {
+    const image = scene(SIZE);
+    // A mirrored capture with unmirrored landmark naming is a realistic failure.
+    const mirroredMarks = placed.map((point) => ({ x: SIZE - point.x, y: point.y }));
+    expect(warpFace(image, mirroredMarks, 112).report.residual).toBeGreaterThan(5);
   });
 });

@@ -267,6 +267,48 @@ export function warpFace(
   };
 }
 
+/**
+ * Resamples a whole image through a transform.
+ *
+ * Only used to *test* alignment: applying the same transform to an image and to its
+ * landmarks must leave the aligned crop unchanged, which is the property that proves the
+ * warp actually cancels pose and scale. Not part of the comparison path.
+ */
+export function resample(
+  image: DecodedImage,
+  transform: Similarity,
+  width: number,
+  height: number
+): DecodedImage {
+  const inverse = invert(transform);
+  const data = new Uint8Array(width * height * 3);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const source = apply(inverse, { x, y });
+      const sample = sampleBilinear(image, source.x, source.y);
+      const offset = (y * width + x) * 3;
+      data[offset] = sample.r;
+      data[offset + 1] = sample.g;
+      data[offset + 2] = sample.b;
+    }
+  }
+
+  return { width, height, data, channels: 3 };
+}
+
+/** Mean absolute difference per channel between two equally sized buffers, 0-255. */
+export function meanAbsoluteDifference(a: Uint8Array, b: Uint8Array): number {
+  if (a.length !== b.length) {
+    throw new Error(`Cannot compare buffers of length ${a.length} and ${b.length}`);
+  }
+  let total = 0;
+  for (let index = 0; index < a.length; index++) {
+    total += Math.abs(a[index]! - b[index]!);
+  }
+  return total / a.length;
+}
+
 function centroid(points: readonly Point[]): Point {
   let x = 0;
   let y = 0;
