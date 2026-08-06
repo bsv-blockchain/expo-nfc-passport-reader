@@ -1,7 +1,13 @@
 # Third-party licenses
 
 This package is MIT. Its dependencies are not all MIT, and one of them needs a
-deliberate decision before a public release — see **LGPL** below.
+deliberate decision before the package is **published or shipped in an app** —
+see **LGPL** below.
+
+The example app pulls in further dependencies for its face-matching demonstration.
+Those are listed separately in
+[example/THIRD_PARTY_LICENSES.md](example/THIRD_PARTY_LICENSES.md), because the
+published library depends on none of them.
 
 ## iOS
 
@@ -44,11 +50,23 @@ long-standing grey area, because "the user can substitute their own version of
 the library" is harder to satisfy than with a shared object. Reasonable legal
 teams differ on it.
 
-**Action required before any public release: have whoever owns legal at the
-organisation sign off on shipping LGPL dependencies inside an APK.** If the
-answer is no, the Android implementation needs replacing, which is a
-ground-up rewrite of the protocol layer — not a dependency swap. Better to
-discover that now than after publishing.
+### Where the decision bites
+
+Publishing this **source** repository does not distribute jmrtd or scuba. Neither
+jar is in the tree; Gradle fetches them at build time, so a reader of this
+repository receives no LGPL code from us. The obligations attach to distributing
+a **linked binary** — an APK, or an app built from this package.
+
+So the gate is deliberately placed there:
+
+**Before `npm publish`, or before shipping any app built from this package, have
+whoever owns legal sign off on distributing LGPL dependencies inside an APK.**
+Source publication and further development are not blocked by it.
+
+If the answer is no, the Android implementation needs replacing, which is a
+ground-up rewrite of the protocol layer — not a dependency swap. That is the
+reason to ask early rather than at release: the cost of a "no" is measured in
+weeks, and it does not shrink by being discovered later.
 
 ## Prior work
 

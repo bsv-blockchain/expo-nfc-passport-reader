@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer commit on the same ref makes the previous run's answer irrelevant.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, typecheck and test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            example/package-lock.json
+
+      # `npm ci` runs the `prepare` script, which cleans and runs tsc — so an
+      # install failing here already means the library does not compile.
+      - name: Install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build the library
+        run: npm run build
+
+      # jest appends --watch when stdout is a TTY and CI is unset; Actions sets
+      # CI=true, so this runs once and exits. Covers src/, plugin/ and example/:
+      # the MRZ and BAC derivation, the OCR repair, face alignment and the PNG
+      # encoder. Everything that can be verified without a phone.
+      - name: Test
+        run: npm test
+
+      - name: Install the example
+        run: npm ci
+        working-directory: example
+
+      # The example maps `expo-nfc-passport-reader` to ../src, so this typechecks
+      # the library's public surface against a real consumer of it, not against
+      # generated .d.ts files.
+      - name: Typecheck the example
+        run: npx tsc --noEmit
+        working-directory: example

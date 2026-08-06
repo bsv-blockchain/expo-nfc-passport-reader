@@ -39,6 +39,12 @@ Two further limits worth knowing:
   DG11, plus DG2 when `includeImages` is set). It says nothing about DG3–DG16.
 - No Active or Chip Authentication, so a **cloned** chip — a byte-for-byte copy
   of a genuine one — is not detected.
+- Nothing here connects the document to the **person presenting it**. A genuine
+  passport in someone else's hands verifies perfectly. The example app
+  demonstrates the missing half — an active liveness check and a face comparison
+  against the DG2 portrait, on device — as a *demonstration*, not a verification
+  decision: see [`example/README.md`](example/README.md#liveness-and-face-matching).
+  None of it is a dependency of this library.
 
 ## Install
 
@@ -238,8 +244,9 @@ are upgraded from DG11 when it is present.
 ## Licensing
 
 MIT. The Android dependencies (jmrtd, scuba) are **LGPL** — see
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), which carries an action item
-to resolve before any public release.
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), which carries a sign-off to
+obtain before publishing the package or shipping an app built from it. Reading or
+building this repository is unaffected: neither jar is in the tree.
 
 ## Contributing
 
@@ -248,6 +255,13 @@ npm test         # MRZ logic, JS API, config plugin
 npm run lint
 npm run build
 ```
+
+CI runs exactly those three plus a typecheck of the example, on push to `main`
+and on every pull request. It deliberately does **not** build the native side:
+no CI runner has NFC, so the things most likely to break — chip reads, PACE
+fallback, Passive Authentication against a real document — can only be verified
+on a phone with a passport in hand. Treat a green tick as "the logic is intact",
+not "it works".
 
 ### Building the native side
 
