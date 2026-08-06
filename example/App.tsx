@@ -14,6 +14,8 @@ import { File } from 'expo-file-system';
 import { useCallback, useEffect, useState } from 'react';
 
 import { FaceLiveness, type LivenessResult } from './FaceLiveness';
+import { compareFaces, type Comparison } from './faceCompare';
+import { FacePrepError } from './faceImage';
 import { runSelfTest, type CheckResult } from './faceSelfTest';
 import { MrzScanner } from './MrzScanner';
 import {
@@ -56,6 +58,8 @@ export default function App() {
   const [liveness, setLiveness] = useState<LivenessResult | null>(null);
   const [selfTesting, setSelfTesting] = useState(false);
   const [selfTest, setSelfTest] = useState<CheckResult[]>([]);
+  const [comparing, setComparing] = useState(false);
+  const [comparison, setComparison] = useState<Comparison | null>(null);
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState('Scan the MRZ, or type the values in.');
   const [derived, setDerived] = useState<string | null>(null);
@@ -112,6 +116,14 @@ export default function App() {
       if (previous) discardFile(previous.uri);
       return null;
     });
+    setComparison((previous) => {
+      // Same for the two aligned crops the comparison rendered.
+      if (previous) {
+        discardFile(previous.passport.previewUri);
+        discardFile(previous.live.previewUri);
+      }
+      return null;
+    });
     setStatus('Scan the MRZ, or type the values in.');
     refreshCapabilities();
   }, [refreshCapabilities]);
@@ -143,6 +155,28 @@ export default function App() {
       setSelfTesting(false);
     }
   }, []);
+
+  /** Compares the live capture with the passport portrait, on device. */
+  const onCompare = useCallback(async () => {
+    if (!result?.originalFacePhoto || !liveness) return;
+    setComparing(true);
+    setComparison(null);
+    try {
+      const outcome = await compareFaces(result.originalFacePhoto, liveness.uri);
+      setComparison(outcome);
+      setStatus(`Similarity ${outcome.score.toFixed(3)} — ${outcome.verdict}.`);
+    } catch (error) {
+      // A refused alignment is deliberately not reported as a low score: an untrustworthy
+      // crop would otherwise be indistinguishable from two genuinely different people.
+      setStatus(
+        error instanceof FacePrepError
+          ? `Could not compare: ${error.message}`
+          : `Comparison failed: ${(error as Error).message}`
+      );
+    } finally {
+      setComparing(false);
+    }
+  }, [result, liveness]);
 
   /** Validates the MRZ input and shows the derived key without any NFC. */
   const onDerive = () => {
@@ -377,9 +411,17 @@ export default function App() {
                     </View>
                   ) : (
                     <Text style={styles.muted}>
-                      Proves a live person is present. Not yet compared against the portrait.
+                      Proves a live person is present, then enables the comparison.
                     </Text>
                   )}
+                  {liveness ? (
+                    <Button
+                      title={comparing ? 'Comparing…' : 'Compare with passport photo'}
+                      onPress={onCompare}
+                      disabled={comparing}
+                    />
+                  ) : null}
+                  {comparison ? <ComparisonView comparison={comparison} /> : null}
                 </>
               ) : (
                 <Text style={styles.muted}>Read a passport with the portrait first.</Text>
@@ -452,6 +494,53 @@ function Verdict({ result }: { result: PassportResult }) {
         </>
       ) : null}
     </Section>
+  );
+}
+
+/**
+ * Shows a face comparison.
+ *
+ * The **score** leads, not the verdict. A cosine similarity is a measurement with a
+ * wide error bar, and the bands it is judged against are uncalibrated placeholders — so
+ * presenting a bare MATCH would claim far more certainty than exists. The aligned crops
+ * are shown because a glance at them is the fastest way to spot an alignment problem.
+ */
+function ComparisonView({ comparison }: { comparison: Comparison }) {
+  const { score, verdict, referenceThreshold, passport, live } = comparison;
+  const tone =
+    verdict === 'match' ? styles.ok : verdict === 'no-match' ? styles.warn : styles.muted;
+
+  return (
+    <View style={styles.debugText}>
+      <Text style={[styles.verdict, tone]}>
+        {score.toFixed(3)} — {verdict.replace('-', ' ')}
+      </Text>
+      <Text style={styles.muted}>
+        Reference threshold {referenceThreshold} (LFW-calibrated; not the decision
+        boundary here — see faceEmbed.ts).
+      </Text>
+
+      <View style={styles.debugRow}>
+        {[
+          { label: 'Passport', side: passport },
+          { label: 'Live', side: live },
+        ].map(({ label, side }) => (
+          <View key={label} style={styles.debugText}>
+            <Text style={styles.label}>{label}</Text>
+            <Image source={{ uri: side.previewUri }} style={styles.alignedFace} />
+            <Text style={styles.mono}>
+              fit {side.residual.toFixed(1)}px{'\n'}
+              scale {side.scale.toFixed(2)}×{'\n'}
+              roll {side.roll.toFixed(0)}°
+            </Text>
+          </View>
+        ))}
+      </View>
+      <Text style={styles.muted}>
+        Both crops should show an upright, centred face filling the frame. If they do
+        not, the alignment is wrong and the score means nothing.
+      </Text>
+    </View>
   );
 }
 
@@ -575,4 +664,5 @@ const styles = StyleSheet.create({
   debugRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
   debugText: { flex: 1, gap: 2 },
   checkDetail: { flexShrink: 1, textAlign: 'right' },
+  alignedFace: { width: 112, height: 112, borderRadius: 4, backgroundColor: '#eee' },
 });
