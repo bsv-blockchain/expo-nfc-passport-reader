@@ -365,6 +365,12 @@ export function FaceLiveness({
     <SafeAreaView style={styles.fill}>
       <View style={styles.cameraWrap}>
         <View style={[styles.cameraArea, captureAspect ? { aspectRatio: captureAspect } : null]}>
+          {/* No `mirror` prop, deliberately. iOS mirrors the front-camera *preview*, but
+              expo-camera leaves the captured photo alone unless asked — its
+              CameraPhotoCapture sets `isVideoMirrored` only when `mirror` is set. So the
+              capture is a plain photograph, like the passport portrait it is compared
+              with. Setting `mirror` here to make the result match the preview would flip
+              the face away from the only thing it has to agree with. */}
           <CameraView
             ref={camera}
             style={StyleSheet.absoluteFill}

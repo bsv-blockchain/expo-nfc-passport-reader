@@ -560,6 +560,11 @@ function ComparisonView({ comparison }: { comparison: Comparison }) {
         Both crops should show an upright, centred face filling the frame. If they do
         not, the alignment is wrong and the score means nothing.
       </Text>
+      <Text style={styles.muted}>
+        The live crop is not mirrored, so it will look flipped compared with the camera
+        preview — iOS mirrors a front-camera preview but not the photo it takes. That is
+        the right way round: the passport portrait is an unmirrored photograph too.
+      </Text>
     </View>
   );
 }
