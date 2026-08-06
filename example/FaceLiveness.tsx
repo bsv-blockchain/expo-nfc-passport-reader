@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Button,
+  Platform,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -17,6 +18,7 @@ import {
   CHALLENGE_PROMPTS,
   frameProblem,
   frameQuality,
+  missingSignal,
   randomChallenges,
   startChallenge,
   type ChallengeState,
@@ -39,8 +41,12 @@ const PROBLEM_HINTS: Record<FrameProblem, string> = {
   'multiple-faces': 'More than one face in shot. Only you should be visible.',
   'face-too-small': 'Move closer to the camera.',
   'face-turned-away': 'Look towards the camera.',
-  'missing-classification': 'Cannot read your expression — try better lighting.',
 };
+
+/** Formats a value ML Kit may not have computed. */
+function fmt(value: number | undefined, digits = 0): string {
+  return Number.isFinite(value) ? (value as number).toFixed(digits) : '—';
+}
 
 /** Deletes a temp capture, ignoring failures — cleanup must never break a scan. */
 function discard(uri?: string) {
@@ -78,6 +84,8 @@ export function FaceLiveness({
   const [captureAspect, setCaptureAspect] = useState<number | null>(null);
   const [frames, setFrames] = useState(0);
   const [hint, setHint] = useState('Hold your phone at eye level.');
+  /** What the detector actually returned, so a stall is diagnosable rather than guessed at. */
+  const [detail, setDetail] = useState('');
 
   // Challenge progress.
   //
@@ -140,6 +148,24 @@ export function FaceLiveness({
       }
       setCaptureAspect(photo.width / photo.height);
 
+      // Report the raw facts every frame. Without this a stall is indistinguishable
+      // from a crash, and the cause has to be guessed.
+      const biggest = faces[0];
+      setDetail(
+        `${photo.width}x${photo.height} · ${faces.length} face(s)` +
+          (biggest
+            ? ` · box ${Math.round(biggest.frame.width)}px (${(
+                (biggest.frame.width / Math.min(photo.width, photo.height)) *
+                100
+              ).toFixed(0)}% of frame)` +
+              ` · yaw ${fmt(biggest.rotationY)} pitch ${fmt(biggest.rotationX)}` +
+              ` · eyes ${fmt(biggest.leftEyeOpenProbability, 2)}/${fmt(
+                biggest.rightEyeOpenProbability,
+                2
+              )} smile ${fmt(biggest.smilingProbability, 2)}`
+            : '')
+      );
+
       const problem = frameProblem(faces, photo.width, photo.height);
       if (problem) {
         setHint(PROBLEM_HINTS[problem]);
@@ -147,6 +173,13 @@ export function FaceLiveness({
       }
 
       const face = faces[0]!;
+
+      // If the current challenge's signal is absent, say which one rather than stalling.
+      const absent = missingSignal(progress.current.challenges[progress.current.index]?.kind ?? 'blink', face);
+      if (absent) {
+        setHint(`Cannot read ${absent} — try brighter, even lighting and face the camera.`);
+        return false;
+      }
 
       // Retain the best frame seen during the whole attempt, not just at the end:
       // the moment a challenge completes the subject may be mid-blink or turned.
@@ -287,6 +320,7 @@ export function FaceLiveness({
         <Text style={styles.tip}>
           {ready ? `Checking — ${frames} frame(s)` : 'Starting camera…'}
         </Text>
+        <Text style={styles.diagnostic}>{detail || 'no frame analysed yet'}</Text>
         <Text style={styles.tip}>
           A photograph of a face cannot pass: each step needs a real change of
           expression or pose.
@@ -332,6 +366,11 @@ const styles = StyleSheet.create({
   hint: { color: '#ddd', fontSize: 12, textAlign: 'center' },
   controls: { padding: 20, gap: 8, backgroundColor: '#fff' },
   tip: { fontSize: 12, color: '#555' },
+  diagnostic: {
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    fontSize: 9,
+    color: '#333',
+  },
   cancel: { paddingVertical: 12, alignItems: 'center' },
   cancelText: { color: '#0a84ff', fontSize: 16 },
 });

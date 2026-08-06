@@ -4,6 +4,7 @@ import {
   advanceChallenge,
   frameProblem,
   frameQuality,
+  missingSignal,
   randomChallenges,
   startChallenge,
   type ChallengeKind,
@@ -59,11 +60,68 @@ describe('frameProblem', () => {
     );
   });
 
-  it('reports missing classification instead of assuming values', () => {
+  it('accepts a face ML Kit could not classify, rather than blocking every challenge', () => {
+    // ML Kit computes the probabilities only for a sufficiently prominent, frontal face.
+    // Rejecting the frame outright stalled liveness on a face it had genuinely found;
+    // each challenge now reports its own missing signal instead.
     const unclassified = face({ smilingProbability: undefined });
-    expect(frameProblem([unclassified], IMAGE.width, IMAGE.height)).toBe(
-      'missing-classification'
+    expect(frameProblem([unclassified], IMAGE.width, IMAGE.height)).toBeNull();
+  });
+
+  it('accepts a face whose head rotation ML Kit did not report', () => {
+    // Undefined rotation used to become NaN, and every comparison against NaN is false —
+    // which silently disabled the pose challenges instead of failing visibly.
+    const unposed = face({ rotationX: undefined, rotationY: undefined } as Partial<Face>);
+    expect(frameProblem([unposed], IMAGE.width, IMAGE.height)).toBeNull();
+  });
+
+  it('accepts a face occupying an eighth of the frame, as ML Kit does', () => {
+    // A full-resolution selfie is often 3000px on its short side; requiring 20% of that
+    // rejected faces the detector was perfectly happy with.
+    const modest = face({ frame: { width: 150, height: 150, top: 0, left: 0 } });
+    expect(frameProblem([modest], IMAGE.width, IMAGE.height)).toBeNull();
+  });
+});
+
+describe('missingSignal', () => {
+  it('names the signal a challenge cannot proceed without', () => {
+    expect(missingSignal('smile', face({ smilingProbability: undefined }))).toMatch(/smile/);
+    expect(missingSignal('blink', face({ leftEyeOpenProbability: undefined }))).toMatch(/eye/);
+    expect(
+      missingSignal('turnLeft', face({ rotationY: undefined } as Partial<Face>))
+    ).toMatch(/yaw/);
+    expect(missingSignal('nod', face({ rotationX: undefined } as Partial<Face>))).toMatch(
+      /pitch/
     );
+  });
+
+  it('is null when the needed signal is present', () => {
+    expect(missingSignal('smile', face())).toBeNull();
+    expect(missingSignal('blink', face())).toBeNull();
+    expect(missingSignal('turnLeft', face())).toBeNull();
+    expect(missingSignal('nod', face())).toBeNull();
+  });
+
+  it('does not care about signals a challenge has no use for', () => {
+    // A blink challenge must not be blocked by an unavailable smile probability.
+    expect(missingSignal('blink', face({ smilingProbability: undefined }))).toBeNull();
+    expect(
+      missingSignal('smile', face({ rotationY: undefined } as Partial<Face>))
+    ).toBeNull();
+  });
+});
+
+describe('challenges cannot advance without their signal', () => {
+  it('does not complete a smile when the probability is absent', () => {
+    // Silently treating absence as 0 would let a challenge complete on no evidence.
+    expect(run('smile', [{ smilingProbability: undefined }, { smilingProbability: undefined }])).toBe(
+      false
+    );
+  });
+
+  it('does not complete a turn when the yaw is absent', () => {
+    const noYaw = { rotationY: undefined } as Partial<Face>;
+    expect(run('turnLeft', [noYaw, noYaw, noYaw])).toBe(false);
   });
 });
 
