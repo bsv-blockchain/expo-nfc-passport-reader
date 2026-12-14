@@ -39,12 +39,13 @@ object MasterListFile {
   /** OID of the encapsulated content, `id-icao-cscaMasterList`. */
   private const val CSCA_MASTER_LIST_OID = "2.23.136.1.1.2"
 
-  init {
-    // jmrtd registers this too, but MasterListFile may be reached first.
-    if (java.security.Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
-      java.security.Security.addProvider(BouncyCastleProvider())
-    }
-  }
+  /**
+   * The bundled BouncyCastle, passed as an instance rather than looked up by name.
+   * Android registers its own trimmed copy under the same name, "BC", which has no
+   * X.509 CertificateFactory: a lookup by name finds that one, and every signed
+   * list then fails with "X.509 not found" before its signature is checked.
+   */
+  private val bouncyCastle = BouncyCastleProvider()
 
   /** Whether [bytes] look like a PEM bundle rather than DER. */
   fun isPem(bytes: ByteArray): Boolean {
@@ -119,14 +120,14 @@ object MasterListFile {
           ?: throw MasterListUnavailableException("signer certificate is not included in the file")
       val certificate =
         JcaX509CertificateConverter()
-          .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+          .setProvider(bouncyCastle)
           .getCertificate(holder)
 
       val signatureValid =
         try {
           signer.verify(
             JcaSimpleSignerInfoVerifierBuilder()
-              .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+              .setProvider(bouncyCastle)
               .build(certificate)
           )
         } catch (e: Exception) {
