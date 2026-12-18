@@ -1,8 +1,10 @@
 package org.bsvblockchain.nfcpassportreader
 
 import android.nfc.tech.IsoDep
+import android.util.Base64
 import expo.modules.kotlin.exception.CodedException
 import java.io.ByteArrayInputStream
+import java.security.SecureRandom
 import java.security.cert.TrustAnchor
 import net.sf.scuba.smartcards.CardService
 import net.sf.scuba.smartcards.CardServiceException
@@ -12,6 +14,7 @@ import org.jmrtd.lds.CardAccessFile
 import org.jmrtd.lds.PACEInfo
 import org.jmrtd.lds.icao.DG11File
 import org.jmrtd.lds.icao.DG1File
+import org.jmrtd.lds.icao.DG15File
 import org.jmrtd.lds.icao.DG2File
 
 /** Pre-normalised BAC material, derived and validated in JavaScript. */
@@ -38,6 +41,35 @@ data class PassportData(
   /** Base64 JPEG, when images were requested and DG2 was readable. */
   val originalFacePhoto: String?,
   val verification: VerificationResult,
+  val evidence: ChipEvidence,
+)
+
+/** The chip's answer to an Active Authentication challenge. */
+data class ActiveAuthenticationResult(
+  /** Lower-case hex. */
+  val challenge: String,
+  /** Base64. */
+  val signature: String,
+  /** This phone's check of [signature]; a verifier makes its own. */
+  val verified: Boolean,
+)
+
+/** What the chip proves about itself, beyond its data. */
+data class ChipEvidence(
+  /** `PACE`, `BAC` or `none`. */
+  val accessControl: String,
+  /** `passed`, `failed`, `notSupported` or `notRun`. */
+  val chipAuthentication: String,
+  /** `DG11`, `DG14`, `DG15` to base64, for those read. */
+  val dataGroups: Map<String, String>,
+  val activeAuthentication: ActiveAuthenticationResult?,
+)
+
+/** [PassportReader.authenticate]: the evidence, and the SOD that vouches for DG14 and DG15. */
+data class ChipAuthenticationData(
+  /** EF.SOD, base64 DER. */
+  val sod: String,
+  val evidence: ChipEvidence,
 )
 
 /**
@@ -59,7 +91,95 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
     /** Bytes per read command; null uses jmrtd's default block size. */
     maxReadAmount: Int? = null,
     useExtendedMode: Boolean = false,
-  ): PassportData {
+    /** 8 bytes for Active Authentication; null signs a random challenge. */
+    activeAuthChallenge: ByteArray? = null,
+  ): PassportData =
+    withChip(isoDep, credentials, maxReadAmount, useExtendedMode) { service, bacKey ->
+      var accessControl = establish(service, bacKey)
+
+      // DG1 and the SOD are mandatory: DG1 carries the MRZ, the SOD carries the
+      // signed hashes without which nothing can be verified.
+      val sodBytes = service.readFile(PassportService.EF_SOD)
+
+      // Chip Authentication before the remaining reads, so they travel over the
+      // channel only the genuine chip could have keyed. A failed attempt leaves
+      // the channel unusable, so it is opened again the way it was first opened.
+      val dg14Bytes = service.readFileOrNull(PassportService.EF_DG14)
+      val chipAuthentication = chipAuthenticate(service, dg14Bytes)
+      if (chipAuthentication == CA_FAILED) {
+        accessControl = establish(service, bacKey)
+      }
+
+      val dg1Bytes = service.readFile(PassportService.EF_DG1)
+
+      // DG11 is optional per ICAO 9303 and absent on many documents. Requiring
+      // it is what made the predecessor library fail on most non-Turkish
+      // passports, so a missing DG11 is simply less detail, not a failure.
+      val dg11Bytes = service.readFileOrNull(PassportService.EF_DG11)
+      val dg2Bytes =
+        if (includeImages) service.readFileOrNull(PassportService.EF_DG2) else null
+      val dg15Bytes = service.readFileOrNull(PassportService.EF_DG15)
+
+      // Last: a chip that refuses the challenge may drop the channel, and nothing
+      // is left to read by then.
+      val activeAuthentication =
+        dg15Bytes?.let { activeAuthenticate(service, it, dg14Bytes, activeAuthChallenge ?: randomChallenge()) }
+
+      assemble(
+        dg1Bytes = dg1Bytes,
+        sodBytes = sodBytes,
+        dg11Bytes = dg11Bytes,
+        dg2Bytes = dg2Bytes,
+        dg14Bytes = dg14Bytes,
+        dg15Bytes = dg15Bytes,
+        trustAnchors = trustAnchors,
+        evidence =
+          ChipEvidence(
+            accessControl = accessControl,
+            chipAuthentication = chipAuthentication,
+            dataGroups = rawGroups(dg11Bytes, dg14Bytes, dg15Bytes),
+            activeAuthentication = activeAuthentication,
+          ),
+      )
+    }
+
+  /**
+   * Proof of possession: opens the chip, reads EF.SOD, DG14 and DG15 only, and
+   * has the chip sign [challenge]. No DG1 or DG2, so none of the holder's details.
+   * No Passive Authentication either: the verifier checks the SOD itself.
+   */
+  fun authenticate(
+    isoDep: IsoDep,
+    credentials: BacCredentials,
+    challenge: ByteArray,
+    maxReadAmount: Int? = null,
+    useExtendedMode: Boolean = false,
+  ): ChipAuthenticationData =
+    withChip(isoDep, credentials, maxReadAmount, useExtendedMode) { service, bacKey ->
+      val accessControl = establish(service, bacKey)
+      val sodBytes = service.readFile(PassportService.EF_SOD)
+      val dg14Bytes = service.readFileOrNull(PassportService.EF_DG14)
+      val dg15Bytes = service.readFileOrNull(PassportService.EF_DG15)
+      ChipAuthenticationData(
+        sod = base64(sodBytes),
+        evidence =
+          ChipEvidence(
+            accessControl = accessControl,
+            chipAuthentication = CA_NOT_RUN,
+            dataGroups = rawGroups(null, dg14Bytes, dg15Bytes),
+            activeAuthentication = dg15Bytes?.let { activeAuthenticate(service, it, dg14Bytes, challenge) },
+          ),
+      )
+    }
+
+  /** Opens the card service and maps transport failures to coded errors. */
+  private fun <T> withChip(
+    isoDep: IsoDep,
+    credentials: BacCredentials,
+    maxReadAmount: Int?,
+    useExtendedMode: Boolean,
+    body: (PassportService, BACKey) -> T,
+  ): T {
     // A passport read is many APDUs; the platform default is low enough that a
     // steadily-held document still reports "tag was lost".
     isoDep.timeout = ISO_DEP_TIMEOUT_MS
@@ -72,31 +192,7 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
       service.open()
 
       val bacKey = BACKey(credentials.documentNo, credentials.birthDate, credentials.expiryDate)
-      val usedPace = tryPace(service, bacKey)
-      service.sendSelectApplet(usedPace)
-      if (!usedPace) {
-        establishBac(service, bacKey)
-      }
-
-      // DG1 and the SOD are mandatory: DG1 carries the MRZ, the SOD carries the
-      // signed hashes without which nothing can be verified.
-      val dg1Bytes = service.readFile(PassportService.EF_DG1)
-      val sodBytes = service.readFile(PassportService.EF_SOD)
-
-      // DG11 is optional per ICAO 9303 and absent on many documents. Requiring
-      // it is what made the predecessor library fail on most non-Turkish
-      // passports, so a missing DG11 is simply less detail, not a failure.
-      val dg11Bytes = service.readFileOrNull(PassportService.EF_DG11)
-      val dg2Bytes =
-        if (includeImages) service.readFileOrNull(PassportService.EF_DG2) else null
-
-      return assemble(
-        dg1Bytes = dg1Bytes,
-        sodBytes = sodBytes,
-        dg11Bytes = dg11Bytes,
-        dg2Bytes = dg2Bytes,
-        trustAnchors = trustAnchors,
-      )
+      return body(service, bacKey)
     } catch (e: CodedExceptionMarker) {
       throw e.wrapped
     } catch (e: CardServiceException) {
@@ -105,6 +201,68 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
       throw TagLostException(e)
     }
   }
+
+  /** Selects the applet over PACE where the chip offers it, else BAC. Returns which. */
+  private fun establish(service: PassportService, bacKey: BACKey): String {
+    val usedPace = tryPace(service, bacKey)
+    service.sendSelectApplet(usedPace)
+    if (usedPace) return ACCESS_PACE
+    return if (establishBac(service, bacKey)) ACCESS_BAC else ACCESS_NONE
+  }
+
+  /**
+   * Chip Authentication with DG14's first key. Proves the chip holds the private
+   * key DG14 names, to this phone only: CA yields session keys, not a signature
+   * anyone else can check. Only one attempt: a refused one drops the channel, and
+   * the caller opens it again.
+   */
+  private fun chipAuthenticate(service: PassportService, dg14Bytes: ByteArray?): String {
+    val key = dg14Bytes?.let(ChipSecurity::chipAuthenticationKeys)?.firstOrNull() ?: return CA_NOT_SUPPORTED
+    return try {
+      service.doEACCA(key.keyId, key.protocolOid, key.publicKeyOid, key.publicKey)
+      CA_PASSED
+    } catch (e: Exception) {
+      CA_FAILED
+    }
+  }
+
+  /**
+   * Has the chip sign [challenge] with its DG15 key (INTERNAL AUTHENTICATE).
+   * Null if the chip refuses: no signature is no evidence.
+   */
+  private fun activeAuthenticate(
+    service: PassportService,
+    dg15Bytes: ByteArray,
+    dg14Bytes: ByteArray?,
+    challenge: ByteArray,
+  ): ActiveAuthenticationResult? {
+    val publicKeyInfo = ChipSecurity.aaPublicKeyInfo(dg15Bytes) ?: return null
+    val ecdsaOid = dg14Bytes?.let(ChipSecurity::aaSignatureOid)
+    val response =
+      try {
+        val publicKey = DG15File(ByteArrayInputStream(dg15Bytes)).publicKey
+        // jmrtd only sends the challenge and returns the response; the
+        // algorithm names are carried, not used. The check is ours.
+        service.doAA(publicKey, "SHA-1", publicKey.algorithm, challenge).response
+      } catch (e: Exception) {
+        return null
+      }
+    return ActiveAuthenticationResult(
+      challenge = challenge.joinToString("") { "%02x".format(it) },
+      signature = base64(response),
+      verified = ActiveAuthentication.verify(publicKeyInfo, ecdsaOid, challenge, response),
+    )
+  }
+
+  private fun randomChallenge(): ByteArray = ByteArray(8).also { SecureRandom().nextBytes(it) }
+
+  private fun rawGroups(dg11: ByteArray?, dg14: ByteArray?, dg15: ByteArray?): Map<String, String> = buildMap {
+    dg11?.let { put("DG11", base64(it)) }
+    dg14?.let { put("DG14", base64(it)) }
+    dg15?.let { put("DG15", base64(it)) }
+  }
+
+  private fun base64(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
 
   /**
    * `shouldCheckMAC = true` is the important argument here.
@@ -178,18 +336,21 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
    * A chip that rejects the derived key reports it as a specific status word,
    * which becomes `INVALID_MRZ_KEY` rather than a generic failure — this is
    * nearly always mistyped MRZ input.
+   *
+   * @return whether BAC was established; false when the chip needed none.
    */
-  private fun establishBac(service: PassportService, bacKey: BACKey) {
+  private fun establishBac(service: PassportService, bacKey: BACKey): Boolean {
     try {
       service.getInputStream(PassportService.EF_COM).read()
       // Readable without authentication: nothing to establish.
-      return
+      return false
     } catch (e: Exception) {
       // Expected for any document that enforces BAC.
     }
 
     try {
       service.doBAC(bacKey)
+      return true
     } catch (e: CardServiceException) {
       throw CodedExceptionMarker(mapCardServiceException(e))
     } catch (e: Exception) {
@@ -202,7 +363,10 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
     sodBytes: ByteArray,
     dg11Bytes: ByteArray?,
     dg2Bytes: ByteArray?,
+    dg14Bytes: ByteArray?,
+    dg15Bytes: ByteArray?,
     trustAnchors: Set<TrustAnchor>,
+    evidence: ChipEvidence,
   ): PassportData {
     val mrzInfo = DG1File(ByteArrayInputStream(dg1Bytes)).mrzInfo
 
@@ -233,6 +397,9 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
       put(1, dg1Bytes)
       if (dg11Bytes != null) put(11, dg11Bytes)
       if (dg2Bytes != null) put(2, dg2Bytes)
+      // The SOD vouches for the chip's keys only through these two hashes.
+      if (dg14Bytes != null) put(14, dg14Bytes)
+      if (dg15Bytes != null) put(15, dg15Bytes)
     }
 
     return PassportData(
@@ -250,6 +417,7 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
       identityNo = identityNo,
       originalFacePhoto = dg2Bytes?.let { decodeFacePhoto(it) },
       verification = PassiveAuthentication.verify(sodBytes, dataGroups, trustAnchors),
+      evidence = evidence,
     )
   }
 
@@ -290,6 +458,15 @@ class PassportReader(private val faceImageDecoder: FaceImageDecoder) {
 
   private companion object {
     const val ISO_DEP_TIMEOUT_MS = 30_000
+
+    const val ACCESS_PACE = "PACE"
+    const val ACCESS_BAC = "BAC"
+    const val ACCESS_NONE = "none"
+
+    const val CA_PASSED = "passed"
+    const val CA_FAILED = "failed"
+    const val CA_NOT_SUPPORTED = "notSupported"
+    const val CA_NOT_RUN = "notRun"
   }
 }
 

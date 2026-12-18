@@ -25,6 +25,8 @@ export enum NfcPassportReaderErrorCode {
   NFC_UNSUPPORTED = 'NFC_UNSUPPORTED',
   /** A read is already in progress; only one may run at a time. */
   BUSY = 'BUSY',
+  /** The Active Authentication challenge is not 8 bytes of hex. */
+  INVALID_CHALLENGE = 'INVALID_CHALLENGE',
   /** The read succeeded but the document failed Passive Authentication. */
   PA_FAILED = 'PA_FAILED',
   /** Anything else. Inspect the message. */
@@ -105,8 +107,63 @@ export type PassportVerification = {
   securityObject?: DocumentSecurityObject;
 };
 
+/**
+ * How the secure channel to the chip was opened. `none` means the chip served
+ * its files without access control.
+ *
+ * Says nothing to anyone but this phone: it is how the read went, not evidence.
+ */
+export type AccessControl = 'PACE' | 'BAC' | 'none';
+
+/**
+ * Chip Authentication (DG14), as run on this phone. `notSupported` when the
+ * chip has no DG14 or no usable CA key. The result cannot be shown to anyone
+ * else: CA produces session keys, not a signature.
+ */
+export type ChipAuthenticationStatus = 'passed' | 'failed' | 'notSupported' | 'notRun';
+
+/**
+ * Active Authentication (DG15): the chip signed `challenge` with the private key
+ * whose public half is in DG15. Absent when the chip has no DG15.
+ *
+ * The signature is the evidence. Anyone with DG15, and the SOD that hashes it,
+ * can check it again; `verified` is only this phone's opinion. It is false when
+ * the signature did not verify, and also when it could not be checked: an ECDSA
+ * key whose hash DG14 does not name (no `ActiveAuthenticationInfo`). Nothing
+ * here guesses a hash.
+ */
+export type ActiveAuthenticationResult = {
+  /** The 8-byte challenge the chip signed, lower-case hex. */
+  challenge: string;
+  /** The chip's response to INTERNAL AUTHENTICATE, base64. */
+  signature: string;
+  /** The signature checked out against the DG15 key, on this phone. */
+  verified: boolean;
+};
+
+/**
+ * Raw data groups, base64, for checking against the SOD off the device. Each is
+ * present only when the chip has it and it was read.
+ */
+export type RawDataGroups = {
+  /** Additional personal details. Can carry a personal number and address. */
+  DG11?: string;
+  /** Chip Authentication keys, and `ActiveAuthenticationInfo` for an ECDSA AA key. */
+  DG14?: string;
+  /** The Active Authentication public key. */
+  DG15?: string;
+};
+
+/** What the chip proves about itself, beyond its data. */
+export type ChipEvidence = {
+  accessControl: AccessControl;
+  chipAuthentication: ChipAuthenticationStatus;
+  dataGroups: RawDataGroups;
+  activeAuthentication?: ActiveAuthenticationResult;
+};
+
 /** Parsed document data plus the verification outcome. */
-export type PassportResult = {
+export type PassportResult = ChipEvidence & {
   /** Date of birth, `YYYY-MM-DD`. */
   birthDate: string;
   /** Document number as stored on the chip. */
@@ -199,6 +256,39 @@ export type ReadPassportOptions = {
    * fix a large DG2 — use {@link maxReadAmount} for that.
    */
   useExtendedMode?: boolean;
+  /**
+   * The 8-byte Active Authentication challenge, as hex. Supply it when someone
+   * else will check the signature: a verifier's nonce, or a value bound to the
+   * holder. Without it the chip signs a random challenge, which proves the chip
+   * to this phone only.
+   */
+  activeAuthChallenge?: string;
+};
+
+/**
+ * Options for {@link authenticateChip}: a proof of possession, without reading
+ * the holder's details.
+ */
+export type AuthenticateChipOptions = {
+  bacKey: BacKey;
+  /** The 8-byte challenge for the chip to sign, as hex. Required: it is the point. */
+  challenge: string;
+  /** As for `readPassport`. Android only. */
+  timeoutMs?: number;
+  /** As for `readPassport`. */
+  maxReadAmount?: number;
+  /** As for `readPassport`: an RSA AA response can exceed 256 bytes. */
+  useExtendedMode?: boolean;
+};
+
+/**
+ * The chip's answer to a challenge, and what a verifier needs to trust it: DG15
+ * for the key, DG14 for an ECDSA key's hash, and the SOD that hashes both and
+ * carries the issuing state's signature. No DG1 or DG2 is read.
+ */
+export type ChipAuthenticationResult = ChipEvidence & {
+  /** EF.SOD, base64 DER. */
+  sod: string;
 };
 
 export type NfcPassportReaderModuleEvents = {
@@ -243,6 +333,20 @@ export type NativeReadPassportOptions = {
   includeImages: boolean;
   timeoutMs: number;
   masterListPath?: string;
+  maxReadAmount?: number;
+  useExtendedMode: boolean;
+  /** Lower-case hex, 8 bytes. Absent: native picks a random challenge. */
+  activeAuthChallenge?: string;
+};
+
+export type NativeAuthenticateChipOptions = {
+  documentNo: string;
+  birthDate: string;
+  expiryDate: string;
+  mrzKey: string;
+  /** Lower-case hex, 8 bytes. */
+  challenge: string;
+  timeoutMs: number;
   maxReadAmount?: number;
   useExtendedMode: boolean;
 };

@@ -45,4 +45,9 @@ dependencies {
   // fingerprints, WSQ (jnbis). Needed to hand JavaScript a renderable JPEG.
   implementation 'edu.ucar:jj2000:5.2'
   implementation 'com.github.mhshams:jnbis:1.1.0'
+
+  // JVM unit tests for the pure crypto checks (Active Authentication). Run from
+  // a generated host project: `example/android`, `./gradlew
+  // :expo-nfc-passport-reader:testDebugUnitTest`.
+  testImplementation 'junit:junit:4.13.2'
 }
