@@ -17,7 +17,6 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
-import java.security.cert.TrustAnchor
 import java.util.Timer
 import java.util.TimerTask
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,6 +36,20 @@ class ReadPassportOptions : Record {
   @Field var includeImages: Boolean = false
   @Field var timeoutMs: Int = 60000
   @Field var masterListPath: String? = null
+  @Field var maxReadAmount: Int? = null
+  @Field var useExtendedMode: Boolean = false
+  /** 16 lower-case hex characters, checked in JavaScript. */
+  @Field var activeAuthChallenge: String? = null
+}
+
+class AuthenticateChipOptions : Record {
+  @Field var documentNo: String = ""
+  @Field var birthDate: String = ""
+  @Field var expiryDate: String = ""
+  @Field var mrzKey: String = ""
+  /** 16 lower-case hex characters, checked in JavaScript. */
+  @Field var challenge: String = ""
+  @Field var timeoutMs: Int = 60000
   @Field var maxReadAmount: Int? = null
   @Field var useExtendedMode: Boolean = false
 }
@@ -89,6 +102,10 @@ class NfcPassportReaderModule : Module() {
       startRead(options, promise)
     }
 
+    AsyncFunction("authenticateChip") { options: AuthenticateChipOptions, promise: Promise ->
+      startAuthentication(options, promise)
+    }
+
     Function("stopReading") { cancelPendingRead(UserCanceledException()) }
 
     AsyncFunction("isNfcSupported") {
@@ -117,23 +134,7 @@ class NfcPassportReaderModule : Module() {
   // ---- Read lifecycle ------------------------------------------------------
 
   private fun startRead(options: ReadPassportOptions, promise: Promise) {
-    val nfcAdapter = adapter
-    if (nfcAdapter == null) {
-      promise.reject(NfcUnsupportedException())
-      return
-    }
-    if (!nfcAdapter.isEnabled) {
-      promise.reject(NfcDisabledException())
-      return
-    }
-
-    // JavaScript serialises reads, but a second caller reaching native anyway
-    // must not silently orphan the first promise — which is what overwriting it
-    // did in the predecessor, leaving the first caller awaiting forever.
-    if (pendingRead != null) {
-      promise.reject(BusyException())
-      return
-    }
+    if (!readyForSession(promise)) return
 
     // Fail fast if the master list is unusable, rather than after the user has
     // held a document against the phone for ten seconds.
@@ -145,27 +146,73 @@ class NfcPassportReaderModule : Module() {
         return
       }
 
-    val read =
-      PendingRead(
-        promise = promise,
-        credentials =
-          BacCredentials(
-            documentNo = options.documentNo,
-            birthDate = options.birthDate,
-            expiryDate = options.expiryDate,
-          ),
-        includeImages = options.includeImages,
-        trustAnchors = trustAnchors,
-        maxReadAmount = options.maxReadAmount,
-        useExtendedMode = options.useExtendedMode,
-      )
+    val credentials = BacCredentials(options.documentNo, options.birthDate, options.expiryDate)
+    val challenge = options.activeAuthChallenge?.let(::hexBytes)
+    beginSession(promise, options.timeoutMs) { isoDep ->
+      PassportReader(FaceImageDecoder(context))
+        .read(
+          isoDep = isoDep,
+          credentials = credentials,
+          includeImages = options.includeImages,
+          trustAnchors = trustAnchors,
+          maxReadAmount = options.maxReadAmount,
+          useExtendedMode = options.useExtendedMode,
+          activeAuthChallenge = challenge,
+        )
+        .toNativeMap()
+    }
+  }
+
+  private fun startAuthentication(options: AuthenticateChipOptions, promise: Promise) {
+    if (!readyForSession(promise)) return
+
+    val credentials = BacCredentials(options.documentNo, options.birthDate, options.expiryDate)
+    val challenge = hexBytes(options.challenge)
+    beginSession(promise, options.timeoutMs) { isoDep ->
+      PassportReader(FaceImageDecoder(context))
+        .authenticate(
+          isoDep = isoDep,
+          credentials = credentials,
+          challenge = challenge,
+          maxReadAmount = options.maxReadAmount,
+          useExtendedMode = options.useExtendedMode,
+        )
+        .toNativeMap()
+    }
+  }
+
+  /** Rejects [promise] and returns false if a session cannot start now. */
+  private fun readyForSession(promise: Promise): Boolean {
+    val nfcAdapter = adapter
+    if (nfcAdapter == null) {
+      promise.reject(NfcUnsupportedException())
+      return false
+    }
+    if (!nfcAdapter.isEnabled) {
+      promise.reject(NfcDisabledException())
+      return false
+    }
+
+    // JavaScript serialises reads, but a second caller reaching native anyway
+    // must not silently orphan the first promise — which is what overwriting it
+    // did in the predecessor, leaving the first caller awaiting forever.
+    if (pendingRead != null) {
+      promise.reject(BusyException())
+      return false
+    }
+    return true
+  }
+
+  /** Waits for a tag, then runs [perform] on it off the main thread. */
+  private fun beginSession(promise: Promise, timeoutMs: Int, perform: (IsoDep) -> Map<String, Any?>) {
+    val read = PendingRead(promise, perform)
     pendingRead = read
 
     // Nothing happens until the OS delivers a tag, so bound the wait. The
     // predecessor had no timeout: if no document was ever presented, the JS
     // promise never settled.
-    if (options.timeoutMs > 0) {
-      read.scheduleTimeout(options.timeoutMs) { cancelPendingRead(ReadTimeoutException()) }
+    if (timeoutMs > 0) {
+      read.scheduleTimeout(timeoutMs) { cancelPendingRead(ReadTimeoutException()) }
     }
 
     enableForegroundDispatch()
@@ -197,17 +244,8 @@ class NfcPassportReaderModule : Module() {
     readJob =
       scope.launch {
         try {
-          val data =
-            PassportReader(FaceImageDecoder(context))
-              .read(
-                isoDep = isoDep,
-                credentials = read.credentials,
-                includeImages = read.includeImages,
-                trustAnchors = read.trustAnchors,
-                maxReadAmount = read.maxReadAmount,
-                useExtendedMode = read.useExtendedMode,
-              )
-          finishPendingRead(read) { it.resolve(data.toNativeMap()) }
+          val data = read.perform(isoDep)
+          finishPendingRead(read) { it.resolve(data) }
         } catch (e: CodedException) {
           finishPendingRead(read) { it.reject(e) }
         } catch (e: Exception) {
@@ -323,14 +361,11 @@ class NfcPassportReaderModule : Module() {
   }
 }
 
-/** State for one outstanding read. */
+/** State for one outstanding read or authentication. */
 private class PendingRead(
   val promise: Promise,
-  val credentials: BacCredentials,
-  val includeImages: Boolean,
-  val trustAnchors: Set<TrustAnchor>,
-  val maxReadAmount: Int?,
-  val useExtendedMode: Boolean,
+  /** What to do with the tag once one arrives. */
+  val perform: (IsoDep) -> Map<String, Any?>,
 ) {
   private val claimed = AtomicBoolean(false)
   private val settled = AtomicBoolean(false)
@@ -379,7 +414,29 @@ private fun PassportData.toNativeMap(): Map<String, Any?> = buildMap {
   identityNo?.let { put("identityNo", it) }
   originalFacePhoto?.let { put("originalFacePhoto", it) }
   put("verification", verification.toNativeMap())
+  putAll(evidence.toNativeMap())
 }
+
+private fun ChipAuthenticationData.toNativeMap(): Map<String, Any?> = buildMap {
+  put("sod", sod)
+  putAll(evidence.toNativeMap())
+}
+
+private fun ChipEvidence.toNativeMap(): Map<String, Any?> = buildMap {
+  put("accessControl", accessControl)
+  put("chipAuthentication", chipAuthentication)
+  put("dataGroups", dataGroups)
+  activeAuthentication?.let {
+    put(
+      "activeAuthentication",
+      mapOf("challenge" to it.challenge, "signature" to it.signature, "verified" to it.verified),
+    )
+  }
+}
+
+/** JavaScript has already checked the shape: 16 hex characters. */
+private fun hexBytes(hex: String): ByteArray =
+  ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
 private fun VerificationResult.toNativeMap(): Map<String, Any?> = buildMap {
   put("passportCorrectlySigned", passportCorrectlySigned)

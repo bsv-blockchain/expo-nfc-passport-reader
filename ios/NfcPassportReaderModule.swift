@@ -16,6 +16,20 @@ struct ReadPassportOptions: Record {
   /// Bytes per read command. Unset leaves the reader's default of 256.
   @Field var maxReadAmount: Int?
   @Field var useExtendedMode: Bool = false
+  /// 16 lower-case hex characters, checked in JS. Unset: the reader picks a random challenge.
+  @Field var activeAuthChallenge: String?
+}
+
+struct AuthenticateChipOptions: Record {
+  @Field var documentNo: String = ""
+  @Field var birthDate: String = ""
+  @Field var expiryDate: String = ""
+  @Field var mrzKey: String = ""
+  /// 16 lower-case hex characters, checked in JS.
+  @Field var challenge: String = ""
+  @Field var timeoutMs: Int = 60000
+  @Field var maxReadAmount: Int?
+  @Field var useExtendedMode: Bool = false
 }
 
 public class NfcPassportReaderModule: Module {
@@ -31,6 +45,10 @@ public class NfcPassportReaderModule: Module {
 
     AsyncFunction("readPassport") { (options: ReadPassportOptions) -> [String: Any?] in
       try await self.readPassport(options)
+    }
+
+    AsyncFunction("authenticateChip") { (options: AuthenticateChipOptions) -> [String: Any?] in
+      try await self.authenticateChip(options)
     }
 
     // Deliberately a no-op.
@@ -93,7 +111,11 @@ public class NfcPassportReaderModule: Module {
     // Read only what we surface, plus SOD, which Passive Authentication needs.
     // DG11 is optional per ICAO 9303 and simply absent on many documents; the
     // reader skips data groups the chip does not advertise in COM.
-    var tags: [DataGroupId] = [.COM, .SOD, .DG1, .DG11]
+    //
+    // DG14 and DG15 are the chip's own keys. The reader runs Chip
+    // Authentication when the chip lists DG14, and Active Authentication once
+    // DG15 is read, signing `aaChallenge` (or a random one when nil).
+    var tags: [DataGroupId] = [.COM, .SOD, .DG1, .DG11, .DG14, .DG15]
     if options.includeImages {
       tags.append(.DG2)
     }
@@ -106,17 +128,128 @@ public class NfcPassportReaderModule: Module {
       let passport = try await reader.readPassport(
         mrzKey: options.mrzKey,
         tags: tags,
+        aaChallenge: options.activeAuthChallenge.map(Self.hexBytes),
         useExtendedMode: options.useExtendedMode,
         customDisplayMessage: Self.displayMessage
       )
-      return Self.serialize(
+      var result = Self.serialize(
         passport,
         includeImages: options.includeImages,
         hadMasterList: masterList != nil
       )
+      result.merge(Self.evidence(passport, chipAuthenticationRan: true)) { _, new in new }
+      return result
     } catch {
       throw Self.mapError(error)
     }
+  }
+
+  /// Proof of possession: SOD, DG14 and DG15 only, then Active Authentication
+  /// over the caller's challenge. No DG1 or DG2. Chip Authentication is skipped:
+  /// it proves nothing to the verifier this is for, and costs time in the sheet.
+  private func authenticateChip(_ options: AuthenticateChipOptions) async throws -> [String: Any?] {
+    guard NFCNDEFReaderSession.readingAvailable else {
+      throw NfcUnsupportedException()
+    }
+
+    // No master list: the verifier checks the SOD, so the reader's own Passive
+    // Authentication result is not used.
+    let reader = PassportReader()
+    reader.overrideNFCDataAmountToRead(amount: options.maxReadAmount ?? Self.defaultReadAmount)
+
+    do {
+      let passport = try await reader.readPassport(
+        mrzKey: options.mrzKey,
+        tags: [.COM, .SOD, .DG14, .DG15],
+        aaChallenge: Self.hexBytes(options.challenge),
+        skipCA: true,
+        useExtendedMode: options.useExtendedMode,
+        customDisplayMessage: Self.displayMessage
+      )
+      guard let sod = passport.getDataGroup(.SOD) else {
+        throw ReadFailedException("the document returned no SOD")
+      }
+      var result = Self.evidence(passport, chipAuthenticationRan: false)
+      result["sod"] = Data(sod.data).base64EncodedString()
+      return result
+    } catch let error as Exception {
+      throw error
+    } catch {
+      throw Self.mapError(error)
+    }
+  }
+
+  /// What the chip proves about itself, in the shape Android returns.
+  private static func evidence(_ passport: NFCPassportModel, chipAuthenticationRan: Bool) -> [String: Any?] {
+    let accessControl: String
+    if passport.PACEStatus == .success {
+      accessControl = "PACE"
+    } else if passport.BACStatus == .success {
+      accessControl = "BAC"
+    } else {
+      accessControl = "none"
+    }
+
+    let chipAuthentication: String
+    if !chipAuthenticationRan {
+      chipAuthentication = "notRun"
+    } else {
+      switch passport.chipAuthenticationStatus {
+      case .success: chipAuthentication = "passed"
+      case .failed: chipAuthentication = "failed"
+      // The reader leaves it undone when DG14 is absent or holds no usable key.
+      case .notDone: chipAuthentication = "notSupported"
+      }
+    }
+
+    var dataGroups: [String: String] = [:]
+    for (id, name) in [(DataGroupId.DG11, "DG11"), (.DG14, "DG14"), (.DG15, "DG15")] {
+      if let group = passport.getDataGroup(id) {
+        dataGroups[name] = Data(group.data).base64EncodedString()
+      }
+    }
+
+    var result: [String: Any?] = [
+      "accessControl": accessControl,
+      "chipAuthentication": chipAuthentication,
+      "dataGroups": dataGroups,
+    ]
+
+    // The reader runs AA only when DG15 holds a key, and leaves the signature
+    // empty if the chip refused. No signature is no evidence.
+    if passport.activeAuthenticationSupported, !passport.activeAuthenticationSignature.isEmpty {
+      result["activeAuthentication"] = [
+        "challenge": passport.activeAuthenticationChallenge.map { String(format: "%02x", $0) }.joined(),
+        "signature": Data(passport.activeAuthenticationSignature).base64EncodedString(),
+        "verified": passport.activeAuthenticationPassed && aaHashIsNamed(passport),
+      ]
+    }
+    return result
+  }
+
+  /// An ECDSA AA key needs DG14 to name its hash. Without it the reader verifies
+  /// with no digest at all, which is not what ICAO 9303-11 specifies, so the
+  /// result is not reported as verified. Android does the same.
+  private static func aaHashIsNamed(_ passport: NFCPassportModel) -> Bool {
+    guard let dg15 = passport.getDataGroup(.DG15) as? DataGroup15, dg15.ecdsaPublicKey != nil else {
+      return true
+    }
+    guard let dg14 = passport.getDataGroup(.DG14) as? DataGroup14 else { return false }
+    return dg14.securityInfos
+      .compactMap { $0 as? ActiveAuthenticationInfo }
+      .contains { $0.getSignatureAlgorithmOIDString() != nil }
+  }
+
+  /// JS has already checked the shape: 16 hex characters.
+  private static func hexBytes(_ hex: String) -> [UInt8] {
+    var bytes: [UInt8] = []
+    var index = hex.startIndex
+    while index < hex.endIndex {
+      let next = hex.index(index, offsetBy: 2)
+      bytes.append(UInt8(hex[index..<next], radix: 16) ?? 0)
+      index = next
+    }
+    return bytes
   }
 
   /// Resolves the CSCA master list: a caller-supplied override, else the copy

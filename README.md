@@ -36,9 +36,14 @@ why.
 Two further limits worth knowing:
 
 - `passportDataNotTampered` covers only the data groups actually read (DG1,
-  DG11, plus DG2 when `includeImages` is set). It says nothing about DG3–DG16.
-- No Active or Chip Authentication, so a **cloned** chip — a byte-for-byte copy
-  of a genuine one — is not detected.
+  DG11, DG14, DG15, plus DG2 when `includeImages` is set). It says nothing
+  about the others.
+- A **cloned** chip, a byte-for-byte copy of a genuine one, passes Passive
+  Authentication. Active Authentication catches it on chips that have DG15: the
+  chip signs a challenge with a key that cannot be copied out of it. Chips with
+  only Chip Authentication (DG14) are checked too, but that result convinces
+  this phone and nobody else. Chips with neither cannot be told from a clone.
+  See [Proving the chip is here](#proving-the-chip-is-here).
 - Nothing here connects the document to the **person presenting it**. A genuine
   passport in someone else's hands verifies perfectly. The example app
   demonstrates the missing half — an active liveness check and a face comparison
@@ -140,8 +145,20 @@ they derive the key that decrypts the chip.
     passportDataNotTampered: boolean;
     errors: string[];
   };
+  accessControl: 'PACE' | 'BAC' | 'none';
+  chipAuthentication: 'passed' | 'failed' | 'notSupported' | 'notRun';
+  dataGroups: { DG11?: string; DG14?: string; DG15?: string }; // raw, base64
+  activeAuthentication?: {    // only when the chip has DG15
+    challenge: string;        // hex, the 8 bytes the chip signed
+    signature: string;        // base64
+    verified: boolean;        // this phone's check; a verifier makes its own
+  };
 }
 ```
+
+`dataGroups` returns DG11, DG14 and DG15 raw, so a server can hash them against
+the SOD itself. DG11 can carry a personal number and an address; send it on only
+when you mean to.
 
 `originalFacePhoto` is always JPEG on both platforms, so it goes straight into an
 `<Image source={{ uri: 'data:image/jpeg;base64,' + photo }} />`. Chips usually
@@ -160,6 +177,7 @@ store JPEG2000, which React Native cannot render; it is transcoded for you.
 | `USER_CANCELED` | iOS sheet dismissed, or `stopReading()` on Android. |
 | `NFC_DISABLED` | NFC switched off. Android only. |
 | `NFC_UNSUPPORTED` | No usable NFC hardware. |
+| `INVALID_CHALLENGE` | The Active Authentication challenge is not 8 bytes of hex. No NFC session was started. |
 | `BUSY` | A read is already in flight. |
 | `PA_FAILED` | An explicitly supplied `masterListPath` could not be read. |
 | `READ_FAILED` | Anything else; read the message. |
@@ -169,6 +187,7 @@ store JPEG2000, which React Native cannot render; it is transcoded for you.
 | Function | Notes |
 | --- | --- |
 | `readPassport(options)` | The main call. One at a time; a concurrent call rejects with `BUSY`. |
+| `authenticateChip(options)` | Proof of possession: the chip signs your challenge. Reads no personal data. Shares the one session with `readPassport`. See below. |
 | `stopReading()` | **Android only.** No-op on iOS — see below. |
 | `verifyMasterList(path)` | Checks a CSCA master list and reports its certificate count and whether an ICAO signature was verified. Use before adopting a fetched list — see below. |
 | `isNfcSupported()` | Both platforms. |
@@ -178,6 +197,37 @@ store JPEG2000, which React Native cannot render; it is transcoded for you.
 | `addNfcStateChangedListener(cb)` | **Android only.** Same. |
 | `parseMrz`, `findMrz` | Parse MRZ text into a validated `bacKey`. `findMrz` locates the rows inside noisy OCR output. Both verify every check digit and repair common misreads. |
 | `deriveBacCredentials`, `mrzCheckDigit`, `toMrzDate`, `fromMrzDate` | MRZ helpers, exported for testing and for building your own scan flows. |
+
+### Proving the chip is here
+
+Active Authentication (ICAO 9303-11 §6.1) has the chip sign an 8-byte
+challenge with a private key it never releases. The public key is in DG15, and
+the SOD hashes DG15, so the issuing state vouches for the key. A verifier holding
+the SOD and DG15 can check the signature without trusting the phone.
+
+Who picks the challenge decides what the signature proves:
+
+- **A verifier's nonce** proves the chip was present just now, to that verifier.
+  Pass it as `activeAuthChallenge` to `readPassport`, or to `authenticateChip`.
+- **No challenge** makes the chip sign a random one. That convinces this phone
+  only, which is what `verified` reports.
+
+```ts
+const proof = await authenticateChip({ bacKey, challenge: nonceFromVerifier });
+// proof.sod, proof.dataGroups.DG15 (and DG14 for an ECDSA key),
+// proof.activeAuthentication?.signature: send these to the verifier.
+```
+
+`authenticateChip` reads EF.SOD, DG14 and DG15 only: none of the holder's
+details, and quicker than a full read. It skips Chip Authentication and Passive
+Authentication; the verifier does the checking. On a chip without DG15 the
+result has no `activeAuthentication`, and there is nothing to prove possession
+with.
+
+An ECDSA key needs its hash named in DG14 (`ActiveAuthenticationInfo`). When
+DG14 does not name one, `verified` is false: nothing here guesses a hash.
+
+AA proves the chip is present, not who is holding it.
 
 ### Keeping the master list current
 
@@ -299,11 +349,12 @@ npm run lint
 npm run build
 ```
 
-CI runs exactly those three plus a typecheck of the example, on push to `main`
-and on every pull request. It deliberately does **not** build the native side:
-no CI runner has NFC, so the things most likely to break — chip reads, PACE
-fallback, Passive Authentication against a real document — can only be verified
-on a phone with a passport in hand. Treat a green tick as "the logic is intact",
+CI runs exactly those three plus a typecheck of the example, and the Android
+JVM unit tests (below), on push to `main` and on every pull request. It does
+**not** build an app: no CI runner has NFC, so the things most likely to break —
+chip reads, PACE fallback, Chip and Active Authentication, Passive
+Authentication against a real document — can only be verified on a phone with a
+passport in hand. Treat a green tick as "the logic is intact",
 not "it works".
 
 ### Building the native side
@@ -326,6 +377,13 @@ To compile just this module's Kotlin without the NDK:
 
 ```sh
 cd example/android && ./gradlew :expo-nfc-passport-reader:compileDebugKotlin
+```
+
+The Active Authentication check and the DG14/DG15 parsing have JVM unit tests,
+with keys generated in the test standing in for a chip:
+
+```sh
+cd example/android && ./gradlew :expo-nfc-passport-reader:testDebugUnitTest
 ```
 
 ### Testing a change for real

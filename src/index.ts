@@ -2,6 +2,10 @@ import type { EventSubscription } from 'expo-modules-core';
 import { Platform } from 'react-native';
 
 import {
+  type AuthenticateChipOptions,
+  type BacCredentials,
+  type BacKey,
+  type ChipAuthenticationResult,
   type MasterListInfo,
   type NativePassportResult,
   NfcPassportReaderErrorCode,
@@ -52,9 +56,57 @@ let inFlight = false;
  * @throws {NfcPassportReaderError} with a `code` from {@link NfcPassportReaderErrorCode}.
  */
 export async function readPassport(options: ReadPassportOptions): Promise<PassportResult> {
-  let credentials;
+  const credentials = bacCredentials(options.bacKey);
+  const challenge =
+    options.activeAuthChallenge !== undefined ? normaliseChallenge(options.activeAuthChallenge) : undefined;
+
+  const native: NativePassportResult = await exclusive(() =>
+    NfcPassportReaderModule.readPassport({
+      ...credentials,
+      includeImages: options.includeImages ?? false,
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      useExtendedMode: options.useExtendedMode ?? false,
+      ...(options.masterListPath !== undefined ? { masterListPath: options.masterListPath } : {}),
+      ...(options.maxReadAmount !== undefined ? { maxReadAmount: options.maxReadAmount } : {}),
+      ...(challenge !== undefined ? { activeAuthChallenge: challenge } : {}),
+    })
+  );
+
+  return expandDates(native);
+}
+
+/**
+ * Proves the passport is here, without reading the holder's details.
+ *
+ * Opens the chip with the BAC key, reads only EF.SOD, DG14 and DG15, and has the
+ * chip sign `challenge` (Active Authentication). The result carries what a
+ * verifier needs to check that signature for itself: DG15's key, the SOD that
+ * hashes it, and DG14 when the key is ECDSA.
+ *
+ * Only chips with DG15 can do this. On one without, the result has no
+ * `activeAuthentication`, and the caller has no proof of possession to offer.
+ *
+ * @throws {NfcPassportReaderError} `INVALID_CHALLENGE` before any NFC session if
+ *   the challenge is not 8 bytes of hex; otherwise as for {@link readPassport}.
+ */
+export async function authenticateChip(options: AuthenticateChipOptions): Promise<ChipAuthenticationResult> {
+  const credentials = bacCredentials(options.bacKey);
+  const challenge = normaliseChallenge(options.challenge);
+
+  return exclusive(() =>
+    NfcPassportReaderModule.authenticateChip({
+      ...credentials,
+      challenge,
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      useExtendedMode: options.useExtendedMode ?? false,
+      ...(options.maxReadAmount !== undefined ? { maxReadAmount: options.maxReadAmount } : {}),
+    })
+  );
+}
+
+function bacCredentials(bacKey: BacKey): BacCredentials {
   try {
-    credentials = deriveBacCredentials(options.bacKey);
+    return deriveBacCredentials(bacKey);
   } catch (cause) {
     throw new NfcPassportReaderError(
       NfcPassportReaderErrorCode.INVALID_BAC_KEY,
@@ -62,30 +114,33 @@ export async function readPassport(options: ReadPassportOptions): Promise<Passpo
       { cause }
     );
   }
+}
 
+/** ICAO 9303-11 §6.1: INTERNAL AUTHENTICATE takes an 8-byte RND.IFD. */
+function normaliseChallenge(challenge: string): string {
+  if (!/^[0-9a-fA-F]{16}$/.test(challenge)) {
+    throw new NfcPassportReaderError(
+      NfcPassportReaderErrorCode.INVALID_CHALLENGE,
+      'The Active Authentication challenge must be 8 bytes, as 16 hex characters.'
+    );
+  }
+  return challenge.toLowerCase();
+}
+
+/** Runs one NFC session, refusing a second while one is open. */
+async function exclusive<T>(run: () => Promise<T>): Promise<T> {
   if (inFlight) {
     throw new NfcPassportReaderError(
       NfcPassportReaderErrorCode.BUSY,
       'A passport read is already in progress. Await or stop it before starting another.'
     );
   }
-
   inFlight = true;
-  let native: NativePassportResult;
   try {
-    native = await NfcPassportReaderModule.readPassport({
-      ...credentials,
-      includeImages: options.includeImages ?? false,
-      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      useExtendedMode: options.useExtendedMode ?? false,
-      ...(options.masterListPath !== undefined ? { masterListPath: options.masterListPath } : {}),
-      ...(options.maxReadAmount !== undefined ? { maxReadAmount: options.maxReadAmount } : {}),
-    });
+    return await run();
   } finally {
     inFlight = false;
   }
-
-  return expandDates(native);
 }
 
 /**

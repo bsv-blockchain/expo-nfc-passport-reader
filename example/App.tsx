@@ -1,6 +1,8 @@
 import {
   addNfcStateChangedListener,
   addTagDiscoveredListener,
+  authenticateChip,
+  type ChipAuthenticationResult,
   deriveBacCredentials,
   isNfcEnabled,
   isNfcSupported,
@@ -70,6 +72,7 @@ export default function App() {
   const [status, setStatus] = useState('Scan the MRZ, or type the values in.');
   const [derived, setDerived] = useState<string | null>(null);
   const [result, setResult] = useState<PassportResult | null>(null);
+  const [proof, setProof] = useState<ChipAuthenticationResult | null>(null);
   const [showRaw, setShowRaw] = useState(false);
   const [events, setEvents] = useState<string[]>([]);
 
@@ -271,6 +274,43 @@ export default function App() {
     }
   };
 
+  /**
+   * Proof of possession. A verifier would send the challenge; the example makes
+   * one up, so the result here proves the chip to this screen only.
+   */
+  const onAuthenticate = async () => {
+    setProof(null);
+    setReading(true);
+    setStatus(
+      Platform.OS === 'android'
+        ? 'Hold the document against the back of the phone…'
+        : 'Follow the system prompt…'
+    );
+
+    try {
+      const challenge = Array.from({ length: 8 }, () =>
+        Math.floor(Math.random() * 256).toString(16).padStart(2, '0')
+      ).join('');
+      const chip = await authenticateChip({
+        bacKey: { documentNo, birthDate, expiryDate },
+        challenge,
+        ...(smallReads ? { maxReadAmount: 0xa0 } : {}),
+      });
+      setProof(chip);
+      setStatus(
+        chip.activeAuthentication
+          ? `Chip signed the challenge. Verified on this phone: ${yesNo(chip.activeAuthentication.verified)}.`
+          : 'This chip has no Active Authentication key (DG15): nothing to prove possession with.'
+      );
+    } catch (error) {
+      const { code, message } = error as { code?: string; message?: string };
+      setStatus(`${code ?? 'ERROR'} — ${message ?? String(error)}`);
+    } finally {
+      setReading(false);
+      refreshCapabilities();
+    }
+  };
+
   const canRead = documentNo.length > 0 && birthDate.length > 0 && expiryDate.length > 0;
 
   if (checkingLiveness) {
@@ -383,6 +423,7 @@ export default function App() {
               onPress={onRead}
               disabled={!canRead || reading}
             />
+            <Button title="Authenticate chip" onPress={onAuthenticate} disabled={!canRead || reading} />
             {/* Android only: on iOS the system sheet owns cancellation. */}
             {reading && Platform.OS === 'android' ? (
               <Button title="Cancel" onPress={stopReading} color="#b00" />
@@ -392,6 +433,18 @@ export default function App() {
 
         {reading ? <ActivityIndicator style={styles.spinner} /> : null}
         <Text style={styles.status}>{status}</Text>
+
+        {proof ? (
+          <Section title="Chip authentication">
+            <Text style={styles.mono} selectable>
+              {JSON.stringify(
+                { ...proof, sod: `<${proof.sod.length} chars>`, dataGroups: elideGroups(proof.dataGroups) },
+                null,
+                2
+              )}
+            </Text>
+          </Section>
+        ) : null}
 
         {derived ? (
           <Section title="Derived BAC key">
@@ -652,6 +705,7 @@ function elideBlobs(result: PassportResult) {
   return {
     ...result,
     originalFacePhoto: size(result.originalFacePhoto),
+    dataGroups: elideGroups(result.dataGroups),
     verification: {
       ...result.verification,
       securityObject: security
@@ -668,6 +722,13 @@ function elideBlobs(result: PassportResult) {
         : undefined,
     },
   };
+}
+
+/** Sizes only: DG11 can carry a personal number and an address. */
+function elideGroups(groups: Record<string, string | undefined> | undefined) {
+  return Object.fromEntries(
+    Object.entries(groups ?? {}).map(([name, value]) => [name, `<${value?.length ?? 0} chars>`])
+  );
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {

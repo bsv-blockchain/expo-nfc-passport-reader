@@ -1,7 +1,9 @@
 import { NativeModule, requireNativeModule } from 'expo';
 
 import type {
+  ChipAuthenticationResult,
   MasterListInfo,
+  NativeAuthenticateChipOptions,
   NativePassportResult,
   NativeReadPassportOptions,
   NfcPassportReaderModuleEvents,
@@ -14,6 +16,8 @@ declare class NfcPassportReaderModule extends NativeModule<NfcPassportReaderModu
    * cannot drift apart.
    */
   readPassport(options: NativeReadPassportOptions): Promise<NativePassportResult>;
+  /** Opens the chip, reads SOD, DG14 and DG15 only, and runs Active Authentication. */
+  authenticateChip(options: NativeAuthenticateChipOptions): Promise<ChipAuthenticationResult>;
   stopReading(): void;
   isNfcSupported(): Promise<boolean>;
   /** Android only; on iOS the JS layer answers this from `isNfcSupported`. */

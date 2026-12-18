@@ -54,3 +54,42 @@ jobs:
       - name: Typecheck the example
         run: npx tsc --noEmit
         working-directory: example
+
+  android-unit:
+    name: Android unit tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            example/package-lock.json
+
+      # JDK 17: JDK 25 fails expo-modules-core's CMake step (see the README).
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install
+        run: npm ci
+
+      - name: Install the example
+        run: npm ci
+        working-directory: example
+
+      # The Gradle host for the module. Generated, not committed.
+      - name: Generate the example's Android project
+        run: npx expo prebuild --platform android --no-install
+        working-directory: example
+
+      # The Active Authentication check and DG14/DG15 parsing, on the JVM.
+      # Chip reads still need a phone.
+      - name: Test
+        run: ./gradlew :expo-nfc-passport-reader:testDebugUnitTest --console=plain
+        working-directory: example/android
